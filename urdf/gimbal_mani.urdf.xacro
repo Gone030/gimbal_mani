@@ -3,7 +3,12 @@
     xmlns:xacro="http://www.ros.org/wiki/xacro">
 
     <xacro:arg name="mesh_prefix" default="package://gimbal_mani"/>
+    <xacro:arg name="hardware_mode" default="gazebo"/>
+    <xacro:arg name="sts3215_config" default="$(find gimbal_mani)/config/sts3215_arm.yaml"/>
     <xacro:property name="mesh_prefix" value="$(arg mesh_prefix)"/>
+    <xacro:property name="hardware_mode_value" value="$(arg hardware_mode)"/>
+    <xacro:property name="sts3215_config_file" value="$(arg sts3215_config)"/>
+    <xacro:property name="sts3215_cfg" value="${xacro.load_yaml(sts3215_config_file)}"/>
 
     <link name="world"/>
 
@@ -51,14 +56,17 @@
         <origin xyz="0.002 0.004 0" rpy="3.1416 -1.5707 0"/>
     </joint>
 
-    <gazebo>
-        <plugin filename="libgazebo_ros2_control.so" name="gazebo_ros2_control">
-            <parameters>$(find gimbal_mani)/config/controllers.yaml</parameters>
-        </plugin>
-    </gazebo>
+    <xacro:if value="${hardware_mode_value == 'gazebo'}">
+        <gazebo>
+            <plugin filename="libgazebo_ros2_control.so" name="gazebo_ros2_control">
+                <parameters>$(find gimbal_mani)/config/controllers.yaml</parameters>
+            </plugin>
+        </gazebo>
+    </xacro:if>
 
 
-    <ros2_control name="GazeboSystem" type="system">
+    <xacro:if value="${hardware_mode_value == 'gazebo'}">
+      <ros2_control name="GazeboSystem" type="system">
         <hardware>
             <plugin>gazebo_ros2_control/GazeboSystem</plugin>
         </hardware>
@@ -122,7 +130,42 @@
             <state_interface name="velocity"/>
         </joint>
 
-    </ros2_control>
+      </ros2_control>
+    </xacro:if>
+
+    <!-- Raspberry Pi에서는 같은 모델을 STS3215 ARM 하드웨어로 확장한다. -->
+    <xacro:if value="${hardware_mode_value == 'sts3215'}">
+      <ros2_control name="STS3215System" type="system">
+        <hardware>
+          <plugin>gimbal_mani/Sts3215Hardware</plugin>
+          <param name="port">${sts3215_cfg['port']}</param>
+          <param name="baudrate">${sts3215_cfg['baudrate']}</param>
+          <param name="timeout_ms">${sts3215_cfg['timeout_ms']}</param>
+          <param name="calibrated">${sts3215_cfg['calibrated']}</param>
+        </hardware>
+
+        <xacro:macro name="sts3215_joint" params="name">
+          <joint name="${name}">
+            <param name="id">${sts3215_cfg['joints'][name]['id']}</param>
+            <param name="ros_home">${sts3215_cfg['joints'][name]['ros_home']}</param>
+            <param name="home_tick">${sts3215_cfg['joints'][name]['home_tick']}</param>
+            <param name="direction">${sts3215_cfg['joints'][name]['direction']}</param>
+            <param name="min_tick">${sts3215_cfg['joints'][name]['min_tick']}</param>
+            <param name="max_tick">${sts3215_cfg['joints'][name]['max_tick']}</param>
+            <command_interface name="position"/>
+            <state_interface name="position"/>
+            <state_interface name="velocity"/>
+          </joint>
+        </xacro:macro>
+
+        <xacro:sts3215_joint name="Shoulder_Rotation"/>
+        <xacro:sts3215_joint name="Shoulder_Pitch"/>
+        <xacro:sts3215_joint name="Elbow"/>
+        <xacro:sts3215_joint name="Wrist_Pitch"/>
+        <xacro:sts3215_joint name="Wrist_Roll"/>
+        <xacro:sts3215_joint name="Gripper"/>
+      </ros2_control>
+    </xacro:if>
 
     <gazebo reference="gimbal_camera_link">
         <material>Gazebo/Black</material>

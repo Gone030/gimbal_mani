@@ -4,9 +4,10 @@ import re
 from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 
 from launch_ros.actions import Node
 import xacro
@@ -21,12 +22,15 @@ def _sanitize_urdf_xml(xml: str) -> str:
 
 def generate_launch_description():
     pkg_share = get_package_share_directory('gimbal_mani')
+    joint_state_topic = LaunchConfiguration('joint_state_topic')
 
     xacro_path = os.path.join(pkg_share, 'urdf', 'gimbal_mani.urdf.xacro')
     world_path = os.path.join(pkg_share, 'urdf', 'gimbal.sdf')
 
     mesh_prefix = 'file://' + pkg_share
-    doc = xacro.process_file(xacro_path, mappings={'mesh_prefix': mesh_prefix})
+    doc = xacro.process_file(
+        xacro_path,
+        mappings={'mesh_prefix': mesh_prefix, 'hardware_mode': 'gazebo'})
     robot_desc = doc.toxml()
     robot_desc = _sanitize_urdf_xml(robot_desc)
 
@@ -40,6 +44,7 @@ def generate_launch_description():
             'robot_description': robot_desc,
             'use_sim_time': True
         }],
+        remappings=[('/joint_states', joint_state_topic)],
     )
 
     # Gazebo 실행
@@ -137,6 +142,10 @@ def generate_launch_description():
 
 
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'joint_state_topic',
+            default_value='/joint_states',
+            description='robot_state_publisher가 사용할 관절 상태 토픽'),
         gazebo,
         node_robot_state_publisher,
         spawn_entity,

@@ -25,6 +25,10 @@ ArmUpperLayerNode::ArmUpperLayerNode()
     pub_auto_status_ = this->create_publisher<std_msgs::msg::String>(
         "/arm/auto_status", 10);
 
+    // 실기체 동시 제어에서는 Raspberry Pi가 발행하는 관절 상태를 제어 기준으로 사용한다.
+    joint_state_topic_ = this->declare_parameter<std::string>(
+        "joint_state_topic", "/joint_states");
+
     sub_target_ = this->create_subscription<gimbal_mani::msg::TargetBearingRange>(
         "/target", 10,
         std::bind(&ArmUpperLayerNode::on_target, this, std::placeholders::_1));
@@ -46,7 +50,7 @@ ArmUpperLayerNode::ArmUpperLayerNode()
         std::bind(&ArmUpperLayerNode::on_go_up, this, std::placeholders::_1));
 
     sub_joint_state_ = this->create_subscription<sensor_msgs::msg::JointState>(
-        "/joint_states", rclcpp::SensorDataQoS(),
+        joint_state_topic_, rclcpp::SensorDataQoS(),
         std::bind(&ArmUpperLayerNode::on_joint_state, this, std::placeholders::_1));
 
     sub_tof_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
@@ -172,7 +176,8 @@ void ArmUpperLayerNode::on_target(const gimbal_mani::msg::TargetBearingRange &ms
     if (!has_joint_state_)
     {
         RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-                             "Waiting for /joint_states before closed-loop IK update.");
+                             "Waiting for '%s' before closed-loop IK update.",
+                             joint_state_topic_.c_str());
         return;
     }
 

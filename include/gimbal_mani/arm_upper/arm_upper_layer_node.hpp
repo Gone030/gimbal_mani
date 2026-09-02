@@ -157,6 +157,7 @@ private:
     std::string arm_base_frame_{"Base"};
     std::string end_effector_frame_{"gripper_grasp_frame"};
     std::string target_sensor_frame_{"tof_link"};
+    std::string joint_state_topic_{"/joint_states"};
     double min_effective_range_{0.0};
 
     double shoulder_rot_x_{0.0};
