@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<robot name="gimbal_mani"
+    xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+    <xacro:arg name="mesh_prefix" default="package://gimbal_mani_description"/>
+    <xacro:property name="mesh_prefix" value="$(arg mesh_prefix)"/>
+
+    <link name="world"/>
+
+    <joint name="world_to_base" type="fixed">
+        <parent link="world"/>
+        <child link="base_link"/>
+        <origin xyz="0 0 0" rpy="0 0 1.57079632679"/>
+    </joint>
+
+    <!-- 고정 관찰 카메라 -->
+    <link name="rear_top_camera_link">
+        <inertial>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <mass value="0.01"/>
+            <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+        </inertial>
+        <visual>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.02 0.02 0.02"/>
+            </geometry>
+            <material name="rear_cam_marker">
+                <color rgba="1 1 0 1"/>
+            </material>
+        </visual>
+    </link>
+    <joint name="world_to_rear_top_camera" type="fixed">
+        <parent link="base_link"/>
+        <child link="rear_top_camera_link"/>
+        <origin xyz="-0.5 0.4 0.6" rpy="0.0 0.55 -0.75"/>
+    </joint>
+
+    <!-- arm -->
+    <xacro:include filename="$(find gimbal_mani_description)/urdf/so_100_arm_5dof.urdf.xacro"/>
+
+    <!-- gimbal -->
+    <xacro:include filename="$(find gimbal_mani_description)/urdf/gimbal.urdf.xacro"/>
+
+    <!-- arm + gimbal 연결: mount(arm) -> base(gimbal) -->
+    <joint name="arm_to_gimbal_joint" type="fixed">
+        <parent link="gimbal_mount_link"/>
+        <!-- arm 쪽에 존재 -->
+        <child link="gimbal_base_link"/>
+        <!-- gimbal 쪽에 존재 -->
+        <origin xyz="0.002 0.004 0" rpy="3.1416 -1.5707 0"/>
+    </joint>
+
+
+</robot>

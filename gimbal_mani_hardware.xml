@@ -1,9 +1,0 @@
-<?xml version="1.0"?>
-<library path="gimbal_mani_sts3215_hardware">
-  <class
-    name="gimbal_mani/Sts3215Hardware"
-    type="gimbal_mani::hardware::Sts3215Hardware"
-    base_class_type="hardware_interface::SystemInterface">
-    <description>Waveshare 25514를 통해 STS3215 6축 ARM을 제어하는 ros2_control 하드웨어</description>
-  </class>
-</library>

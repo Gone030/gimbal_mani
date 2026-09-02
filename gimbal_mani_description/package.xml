@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>gimbal_mani_description</name>
+  <version>0.0.0</version>
+  <description>SO-100 ARM과 짐벌의 공통 URDF 및 메시 파일</description>
+  <maintainer email="gjkjw_030@naver.com">gone</maintainer>
+  <license>Apache-2.0</license>
+  <license>CC-BY-NC-ND-4.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>xacro</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

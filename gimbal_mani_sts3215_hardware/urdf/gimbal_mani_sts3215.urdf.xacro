@@ -1,0 +1,42 @@
+<?xml version="1.0"?>
+<robot name="gimbal_mani" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="mesh_prefix" default="package://gimbal_mani_description"/>
+  <xacro:arg name="sts3215_config" default="$(find gimbal_mani_sts3215_hardware)/config/sts3215_arm.yaml"/>
+  <xacro:property name="mesh_prefix" value="$(arg mesh_prefix)"/>
+  <xacro:property name="sts3215_config_file" value="$(arg sts3215_config)"/>
+  <xacro:property name="sts3215_cfg" value="${xacro.load_yaml(sts3215_config_file)}"/>
+
+  <xacro:include filename="$(find gimbal_mani_description)/urdf/gimbal_mani.urdf.xacro"/>
+
+  <!-- Raspberry Pi에서 사용하는 STS3215 ARM 하드웨어 구성 -->
+  <ros2_control name="STS3215System" type="system">
+    <hardware>
+      <plugin>gimbal_mani_sts3215_hardware/Sts3215Hardware</plugin>
+      <param name="port">${sts3215_cfg['port']}</param>
+      <param name="baudrate">${sts3215_cfg['baudrate']}</param>
+      <param name="timeout_ms">${sts3215_cfg['timeout_ms']}</param>
+      <param name="calibrated">${sts3215_cfg['calibrated']}</param>
+    </hardware>
+
+    <xacro:macro name="sts3215_joint" params="name">
+      <joint name="${name}">
+        <param name="id">${sts3215_cfg['joints'][name]['id']}</param>
+        <param name="ros_home">${sts3215_cfg['joints'][name]['ros_home']}</param>
+        <param name="home_tick">${sts3215_cfg['joints'][name]['home_tick']}</param>
+        <param name="direction">${sts3215_cfg['joints'][name]['direction']}</param>
+        <param name="min_tick">${sts3215_cfg['joints'][name]['min_tick']}</param>
+        <param name="max_tick">${sts3215_cfg['joints'][name]['max_tick']}</param>
+        <command_interface name="position"/>
+        <state_interface name="position"/>
+        <state_interface name="velocity"/>
+      </joint>
+    </xacro:macro>
+
+    <xacro:sts3215_joint name="Shoulder_Rotation"/>
+    <xacro:sts3215_joint name="Shoulder_Pitch"/>
+    <xacro:sts3215_joint name="Elbow"/>
+    <xacro:sts3215_joint name="Wrist_Pitch"/>
+    <xacro:sts3215_joint name="Wrist_Roll"/>
+    <xacro:sts3215_joint name="Gripper"/>
+  </ros2_control>
+</robot>

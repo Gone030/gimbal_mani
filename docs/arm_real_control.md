@@ -11,7 +11,7 @@
 
 ## 보정 파일
 
-[`config/sts3215_arm.yaml`](../config/sts3215_arm.yaml)의 각 관절에 다음 값을 실측하여 입력한다.
+[`sts3215_arm.yaml`](../gimbal_mani_sts3215_hardware/config/sts3215_arm.yaml)의 각 관절에 다음 값을 실측하여 입력한다.
 
 - `id`: 버스 서보 ID
 - `home_tick`: `/arm/home` 자세와 일치하는 실제 서보 tick
@@ -30,7 +30,7 @@ Raspberry Pi에서:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_ws/install/setup.bash
-ros2 launch gimbal_mani arm_real.launch.py
+ros2 launch gimbal_mani_sts3215_hardware arm_real.launch.py
 ```
 
 PC/WSL에서:
@@ -38,7 +38,7 @@ PC/WSL에서:
 ```bash
 source /opt/ros/humble/setup.bash
 source ~/ros2_ws/install/setup.bash
-ros2 launch gimbal_mani arm_mirror.launch.py
+ros2 launch gimbal_mani_sim arm_mirror.launch.py
 ```
 
 실기체 관절 상태와 heartbeat가 모두 준비된 뒤에만 다음 서비스로 trajectory 전달을 허용한다.
@@ -58,7 +58,7 @@ PC heartbeat가 0.5초 이상 끊기면 현재 위치 hold를 한 번 전송하�
 ## 실제 연결 전 점검
 
 1. 서보를 기구부에서 분리하거나 움직임이 안전한 상태로 둔다.
-2. 기존 `tools/sts3215/single_servo_test.py`로 ID와 현재 tick을 한 개씩 읽는다.
+2. `gimbal_mani_sts3215_hardware/tools/sts3215/single_servo_test.py`로 ID와 현재 tick을 한 개씩 읽는다.
 3. 관절별 방향, HOME tick, 최소·최대 tick을 기록한다.
 4. 보정값 검토가 끝난 뒤에만 `calibrated: true`로 변경한다.
 5. Pi 런치 후 `/real/joint_states`가 정상인지 확인한다.
