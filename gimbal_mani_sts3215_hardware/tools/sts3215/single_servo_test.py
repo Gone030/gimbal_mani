@@ -77,6 +77,7 @@ class STS3215Bus:
             baudrate=baudrate,
             timeout=min(timeout, 0.02),
             write_timeout=timeout,
+            exclusive=True,
         )
         self._timeout = timeout
 
@@ -101,7 +102,8 @@ class STS3215Bus:
         self._serial.reset_input_buffer()
         self._serial.write(packet)
         self._serial.flush()
-        return self._read_status(servo_id)
+        expected_size = parameters[1] if instruction == INST_READ else 0
+        return self._read_status(servo_id, expected_size)
 
     def _write_without_status(self, servo_id: int, address: int, data: bytes) -> None:
         parameters = bytes((address,)) + data
@@ -113,44 +115,35 @@ class STS3215Bus:
         self._serial.write(packet)
         self._serial.flush()
 
-    def _read_status(self, expected_id: int) -> StatusPacket:
+    def _read_status(self, expected_id: int, expected_size: int = 0) -> StatusPacket:
         deadline = time.monotonic() + self._timeout
-        header_state = 0
-
-        while time.monotonic() < deadline:
-            byte = self._serial.read(1)
-            if not byte:
-                continue
-            if header_state == 0:
-                header_state = 1 if byte == b"\xff" else 0
-            elif byte == b"\xff":
-                break
+        for _ in range(32):
+            header_state = 0
+            while time.monotonic() < deadline:
+                byte = self._serial.read(1)
+                if not byte:
+                    continue
+                if header_state and byte == b"\xff":
+                    break
+                header_state = int(byte == b"\xff")
             else:
-                header_state = 0
-        else:
-            raise ServoError("timed out waiting for a status packet")
-
-        prefix = self._read_exact(2, deadline)
-        servo_id, length = prefix
-        if length < 2:
-            raise ServoError(f"invalid status-packet length: {length}")
-
-        payload = self._read_exact(length, deadline)
-        error = payload[0]
-        parameters = payload[1:-1]
-        received_checksum = payload[-1]
-        expected_checksum = checksum(bytes((servo_id, length)) + payload[:-1])
-
-        if servo_id != expected_id:
-            raise ServoError(f"received servo ID {servo_id}, expected {expected_id}")
-        if received_checksum != expected_checksum:
-            raise ServoError(
-                f"checksum mismatch: received 0x{received_checksum:02x}, "
-                f"expected 0x{expected_checksum:02x}"
-            )
-        if error:
-            raise ServoError(f"servo returned error byte 0x{error:02x}")
-        return StatusPacket(servo_id, error, parameters)
+                raise ServoError("timed out waiting for a status packet")
+            servo_id, length = self._read_exact(2, deadline)
+            if length < 2:
+                raise ServoError(f"invalid status-packet length: {length}")
+            payload = self._read_exact(length, deadline)
+            error, parameters = payload[0], payload[1:-1]
+            if payload[-1] != checksum(bytes((servo_id, length)) + payload[:-1]):
+                raise ServoError("status checksum mismatch")
+            # 늦은 다른 ID 패킷과 읽기 전에 남은 쓰기 응답은 끝까지 소비한다.
+            if servo_id != expected_id:
+                continue
+            if error:
+                raise ServoError(f"servo returned error byte 0x{error:02x}")
+            if len(parameters) != expected_size:
+                continue
+            return StatusPacket(servo_id, error, parameters)
+        raise ServoError("too many unrelated status packets")
 
     def _read_exact(self, size: int, deadline: float) -> bytes:
         result = bytearray()

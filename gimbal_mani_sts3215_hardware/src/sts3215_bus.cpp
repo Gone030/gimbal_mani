@@ -3,12 +3,14 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <sstream>
+#include <chrono>
+#include <thread>
 
 namespace gimbal_mani::hardware
 {
@@ -78,6 +80,12 @@ bool Sts3215Bus::open(
     if (fd_ < 0)
     {
         error = errno_message("시리얼 포트를 열 수 없음: " + port);
+        return false;
+    }
+    if (::flock(fd_, LOCK_EX | LOCK_NB) != 0)
+    {
+        error = "다른 UI·복구 도구·ROS 실행이 시리얼 포트를 사용 중임";
+        close();
         return false;
     }
 
@@ -221,83 +229,80 @@ bool Sts3215Bus::read_byte(std::uint8_t &value, int timeout_ms, std::string &err
 
 bool Sts3215Bus::read_status(
     std::uint8_t expected_id,
+    std::size_t expected_parameters,
     StatusPacket &status,
     std::string &error)
 {
-    bool first_header = false;
-    std::uint8_t value = 0;
-
-    // 전송 에코나 잡음이 있더라도 다음 0xFF 0xFF 헤더까지 건너뛴다.
-    for (int scanned = 0; scanned < 128; ++scanned)
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(timeout_ms_);
+    const auto next_byte = [&](std::uint8_t &value)
     {
-        if (!read_byte(value, timeout_ms_, error))
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0)
         {
+            error = "기대 ID/길이의 서보 응답 시간 초과";
             return false;
         }
-        if (first_header && value == kHeader)
+        return read_byte(value, static_cast<int>(remaining), error);
+    };
+    // 다른 ID 응답도 끝까지 소비해야 남은 바이트를 새 헤더로 오인하지 않는다.
+    for (int packets = 0; packets < 32; ++packets)
+    {
+        bool first_header = false;
+        bool found = false;
+        std::uint8_t value = 0;
+        for (int scanned = 0; scanned < 128; ++scanned)
         {
-            break;
+            if (!next_byte(value)) return false;
+            if (first_header && value == kHeader)
+            {
+                found = true;
+                break;
+            }
+            first_header = value == kHeader;
         }
-        first_header = value == kHeader;
-        if (scanned == 127)
+        if (!found)
         {
             error = "STS3215 상태 패킷 헤더를 찾지 못함";
             return false;
         }
-    }
-
-    std::uint8_t id = 0;
-    std::uint8_t length = 0;
-    std::uint8_t servo_error = 0;
-    if (!read_byte(id, timeout_ms_, error) ||
-        !read_byte(length, timeout_ms_, error) ||
-        !read_byte(servo_error, timeout_ms_, error))
-    {
-        return false;
-    }
-
-    if (id != expected_id || length < 2)
-    {
-        std::ostringstream stream;
-        stream << "예상하지 않은 상태 패킷: id=" << static_cast<int>(id)
-               << ", length=" << static_cast<int>(length);
-        error = stream.str();
-        return false;
-    }
-
-    const std::size_t parameter_count = static_cast<std::size_t>(length - 2U);
-    std::vector<std::uint8_t> parameters(parameter_count);
-    for (auto &parameter : parameters)
-    {
-        if (!read_byte(parameter, timeout_ms_, error))
+        std::uint8_t id = 0, length = 0, servo_error = 0;
+        if (!next_byte(id) || !next_byte(length)) return false;
+        if (length < 2)
         {
+            error = "STS3215 상태 패킷 길이 오류";
             return false;
         }
+        if (!next_byte(servo_error)) return false;
+        std::vector<std::uint8_t> parameters(length - 2U);
+        for (auto &parameter : parameters)
+            if (!next_byte(parameter)) return false;
+        std::uint8_t received_checksum = 0;
+        if (!next_byte(received_checksum)) return false;
+        std::vector<std::uint8_t> body{id, length, servo_error};
+        body.insert(body.end(), parameters.begin(), parameters.end());
+        if (checksum(body) != received_checksum)
+        {
+            error = "STS3215 상태 패킷 체크섬 불일치";
+            return false;
+        }
+        if (id != expected_id) continue;
+        // 기대 서보의 오류 플래그는 길이가 달라도 숨기지 않는다.
+        if (servo_error != 0)
+        {
+            error = "STS3215 오류 플래그: " + std::to_string(servo_error);
+            return false;
+        }
+        // 목표 레지스터 읽기 전에 남은 쓰기 ACK(파라미터 없음)는 건너뛴다.
+        if (parameters.size() != expected_parameters) continue;
+        status.id = id;
+        status.error = servo_error;
+        status.parameters = std::move(parameters);
+        return true;
     }
-
-    std::uint8_t received_checksum = 0;
-    if (!read_byte(received_checksum, timeout_ms_, error))
-    {
-        return false;
-    }
-
-    std::vector<std::uint8_t> body{id, length, servo_error};
-    body.insert(body.end(), parameters.begin(), parameters.end());
-    if (checksum(body) != received_checksum)
-    {
-        error = "STS3215 상태 패킷 체크섬 불일치";
-        return false;
-    }
-
-    status.id = id;
-    status.error = servo_error;
-    status.parameters = std::move(parameters);
-    if (servo_error != 0)
-    {
-        error = "STS3215 오류 플래그: " + std::to_string(servo_error);
-        return false;
-    }
-    return true;
+    error = "기대 서보 응답 없이 패킷 수 제한 초과";
+    return false;
 }
 
 bool Sts3215Bus::request(
@@ -308,7 +313,9 @@ bool Sts3215Bus::request(
     std::string &error)
 {
     return write_packet(id, instruction, parameters, error) &&
-           read_status(id, status, error);
+           read_status(id,
+               instruction == kInstructionRead && parameters.size() >= 2 ? parameters[1] : 0,
+               status, error);
 }
 
 bool Sts3215Bus::read_position(
@@ -341,11 +348,49 @@ bool Sts3215Bus::write_torque(
     bool enabled,
     std::string &error)
 {
-    return write_packet(
+    if (!write_packet(
         servo_id,
         kInstructionWrite,
         {kAddressTorqueEnable, static_cast<std::uint8_t>(enabled ? 1 : 0)},
-        error);
+        error))
+        return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    StatusPacket status;
+    if (!request(servo_id, kInstructionRead, {kAddressTorqueEnable, 1}, status, error))
+        return false;
+    if (status.parameters.size() != 1 || status.parameters[0] != (enabled ? 1 : 0))
+    {
+        error = "토크 기록 확인 실패";
+        return false;
+    }
+    return true;
+}
+
+bool Sts3215Bus::write_goal_position_verified(
+    std::uint8_t servo_id, std::uint16_t position, std::string &error)
+{
+    if (position > 4095)
+    {
+        error = "초기 위치가 원시 tick 범위 밖임";
+        return false;
+    }
+    if (!write_packet(servo_id, kInstructionWrite,
+            {kAddressGoalPosition, static_cast<std::uint8_t>(position & 0xFFU),
+             static_cast<std::uint8_t>(position >> 8U)}, error))
+        return false;
+    // 쓰기 응답이 꺼진 서보도 있으므로 목표 레지스터를 다시 읽어 확인한다.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    StatusPacket status;
+    if (!request(servo_id, kInstructionRead, {kAddressGoalPosition, 2}, status, error))
+        return false;
+    if (status.parameters.size() != 2 ||
+        (static_cast<unsigned>(status.parameters[0]) |
+         (static_cast<unsigned>(status.parameters[1]) << 8U)) != position)
+    {
+        error = "초기 목표 위치 기록 확인 실패";
+        return false;
+    }
+    return true;
 }
 
 bool Sts3215Bus::sync_write_positions(

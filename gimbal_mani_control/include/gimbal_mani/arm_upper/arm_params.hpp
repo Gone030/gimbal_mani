@@ -82,7 +82,8 @@ struct GraspParams
     double pre_grasp_distance_m{0.05};
     double pre_grasp_lift_z_m{0.0};
     double pre_grasp_lateral_offset_m{0.023};
-    double gripper_open_pos{0.8};
+    // 실사용 열림은 HOME 4080→열림 300의 순환 차이인 316 tick이다.
+    double gripper_open_pos{316.0 * 2.0 * M_PI / 4096.0};
     double gripper_close_pos{0.0};
     double gripper_action_time_sec{0.8};
     double lift_distance_m{0.04};

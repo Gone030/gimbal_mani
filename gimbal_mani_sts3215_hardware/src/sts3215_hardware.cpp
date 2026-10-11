@@ -81,6 +81,11 @@ bool has_interface(
 
 }
 
+Sts3215Hardware::~Sts3215Hardware()
+{
+    disable_all_torque();
+}
+
 hardware_interface::CallbackReturn Sts3215Hardware::on_init(
     const hardware_interface::HardwareInfo &info)
 {
@@ -94,6 +99,14 @@ hardware_interface::CallbackReturn Sts3215Hardware::on_init(
     {
         RCLCPP_ERROR(kLogger, "STS3215 ARM은 정확히 6개 관절이 필요함: 현재 %zu개", info_.joints.size());
         return hardware_interface::CallbackReturn::ERROR;
+    }
+
+    if (rclcpp::ok())
+    {
+        status_node_ = std::make_shared<rclcpp::Node>("sts3215_hardware_status");
+        ready_publisher_ = status_node_->create_publisher<std_msgs::msg::Bool>(
+            "/real/arm/hardware_ready", rclcpp::QoS(1).reliable().transient_local());
+        publish_ready(false);
     }
 
     for (const auto &joint : info_.joints)
@@ -156,6 +169,7 @@ bool Sts3215Hardware::load_hardware_parameters()
 bool Sts3215Hardware::load_joint_calibrations()
 {
     calibrations_.clear();
+    feedback_calibrations_.clear();
     calibrations_.reserve(info_.joints.size());
     std::set<int> used_ids;
 
@@ -183,15 +197,26 @@ bool Sts3215Hardware::load_joint_calibrations()
             calibration.servo_id >= 1 && calibration.servo_id <= 253 &&
             used_ids.insert(calibration.servo_id).second &&
             (calibration.direction == 1 || calibration.direction == -1) &&
-            calibration.min_tick >= 0 && calibration.max_tick <= 4095 &&
-            calibration.min_tick <= calibration.home_tick &&
-            calibration.home_tick <= calibration.max_tick;
+            std::isfinite(calibration.ros_home) &&
+            tick_in_range(calibration.home_tick, calibration);
         if (!valid)
         {
             RCLCPP_ERROR(kLogger, "관절 '%s'의 ID, 방향 또는 tick 범위가 유효하지 않음", joint.name.c_str());
             return false;
         }
         calibrations_.push_back(calibration);
+        auto feedback = calibration;
+        if (joint.parameters.count("feedback_max_tick"))
+        {
+            if (!parse_joint_value("feedback_max_tick", feedback.max_tick) ||
+                feedback.max_tick < calibration.max_tick || feedback.max_tick > 4095 ||
+                (calibration.min_tick > calibration.max_tick && feedback.max_tick != calibration.max_tick))
+            {
+                RCLCPP_ERROR(kLogger, "관절 '%s'의 측정 상한이 유효하지 않음", joint.name.c_str());
+                return false;
+            }
+        }
+        feedback_calibrations_.push_back(feedback);
     }
     return true;
 }
@@ -251,6 +276,8 @@ hardware_interface::CallbackReturn Sts3215Hardware::on_configure(
         return hardware_interface::CallbackReturn::FAILURE;
     }
 
+    fault_latched_ = false;
+
     RCLCPP_INFO(kLogger, "STS3215 6축 연결 확인 완료: %s @ %d", port_.c_str(), baudrate_);
     return hardware_interface::CallbackReturn::SUCCESS;
 }
@@ -267,32 +294,26 @@ hardware_interface::CallbackReturn Sts3215Hardware::on_cleanup(
 hardware_interface::CallbackReturn Sts3215Hardware::on_activate(
     const rclcpp_lifecycle::State &)
 {
-    if (!bus_.is_open() || !read_all_positions(true))
+    if (fault_latched_ || !bus_.is_open() || !read_all_positions(true))
     {
         return hardware_interface::CallbackReturn::FAILURE;
     }
 
-    // 현재 위치를 먼저 목표값으로 기록한 뒤 토크를 켜서 갑작스러운 점프를 방지한다.
-    std::vector<std::pair<std::uint8_t, std::uint16_t>> initial_positions;
-    initial_positions.reserve(calibrations_.size());
+    // 토크를 끈 상태에서 원시 현재 위치를 기록하고, 여섯 목표를 확인한 뒤에만 켠다.
+    if (!disable_all_torque() || !read_all_positions(true))
+        return hardware_interface::CallbackReturn::FAILURE;
+    std::string error;
     for (std::size_t i = 0; i < calibrations_.size(); ++i)
     {
-        const auto tick = radians_to_ticks(position_states_[i], calibrations_[i]);
-        if (!tick)
+        if (!bus_.write_goal_position_verified(
+                static_cast<std::uint8_t>(calibrations_[i].servo_id),
+                raw_position_ticks_[i], error))
         {
-            RCLCPP_ERROR(kLogger, "현재 위치가 보정 범위를 벗어나 활성화를 중단함");
+            RCLCPP_ERROR(kLogger, "ID %d 초기 위치 확인 실패: %s",
+                calibrations_[i].servo_id, error.c_str());
+            disable_all_torque();
             return hardware_interface::CallbackReturn::FAILURE;
         }
-        initial_positions.emplace_back(
-            static_cast<std::uint8_t>(calibrations_[i].servo_id),
-            static_cast<std::uint16_t>(*tick));
-    }
-
-    std::string error;
-    if (!bus_.sync_write_positions(initial_positions, error))
-    {
-        RCLCPP_ERROR(kLogger, "초기 위치 명령 실패: %s", error.c_str());
-        return hardware_interface::CallbackReturn::FAILURE;
     }
 
     for (const auto &calibration : calibrations_)
@@ -306,6 +327,11 @@ hardware_interface::CallbackReturn Sts3215Hardware::on_activate(
         }
     }
     active_ = true;
+    initial_return_ticks_.assign(raw_position_ticks_.begin(), raw_position_ticks_.end());
+    initial_return_allowed_.clear();
+    for (std::size_t i = 0; i < calibrations_.size(); ++i)
+        initial_return_allowed_.push_back(!tick_in_range(raw_position_ticks_[i], calibrations_[i]));
+    publish_ready(true);
     RCLCPP_INFO(kLogger, "STS3215 ARM 토크 활성화 완료");
     return hardware_interface::CallbackReturn::SUCCESS;
 }
@@ -318,9 +344,25 @@ hardware_interface::CallbackReturn Sts3215Hardware::on_deactivate(
     return hardware_interface::CallbackReturn::SUCCESS;
 }
 
+hardware_interface::CallbackReturn Sts3215Hardware::on_shutdown(
+    const rclcpp_lifecycle::State &)
+{
+    disable_all_torque();
+    active_ = false;
+    bus_.close();
+    return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn Sts3215Hardware::on_error(
+    const rclcpp_lifecycle::State &state)
+{
+    return on_shutdown(state);
+}
+
 bool Sts3215Hardware::read_all_positions(bool initialize_commands)
 {
     std::vector<double> next_positions(position_states_.size());
+    std::vector<std::uint16_t> next_ticks(position_states_.size());
     std::string error;
     for (std::size_t i = 0; i < calibrations_.size(); ++i)
     {
@@ -335,7 +377,7 @@ bool Sts3215Hardware::read_all_positions(bool initialize_commands)
                 error.c_str());
             return false;
         }
-        if (tick < calibrations_[i].min_tick || tick > calibrations_[i].max_tick)
+        if (!tick_in_range(static_cast<int>(tick), feedback_calibrations_[i]))
         {
             RCLCPP_ERROR(
                 kLogger,
@@ -343,14 +385,16 @@ bool Sts3215Hardware::read_all_positions(bool initialize_commands)
                 calibrations_[i].servo_id,
                 tick,
                 calibrations_[i].min_tick,
-                calibrations_[i].max_tick);
+                feedback_calibrations_[i].max_tick);
             return false;
         }
-        next_positions[i] = ticks_to_radians(static_cast<int>(tick), calibrations_[i]);
+        next_positions[i] = ticks_to_radians(static_cast<int>(tick), feedback_calibrations_[i]);
+        next_ticks[i] = tick;
     }
 
     previous_position_states_ = position_states_;
     position_states_ = next_positions;
+    raw_position_ticks_ = next_ticks;
     if (initialize_commands)
     {
         position_commands_ = position_states_;
@@ -364,11 +408,19 @@ hardware_interface::return_type Sts3215Hardware::read(
     const rclcpp::Time &,
     const rclcpp::Duration &period)
 {
+    if (fault_latched_)
+    {
+        publish_ready(false);
+        return hardware_interface::return_type::ERROR;
+    }
     if (!bus_.is_open() || !read_all_positions(false))
     {
+        fault_latched_ = true;
+        disable_all_torque();
         return hardware_interface::return_type::ERROR;
     }
 
+    publish_ready(active_);
     const double seconds = period.seconds();
     if (seconds > 0.0 && std::isfinite(seconds))
     {
@@ -390,14 +442,30 @@ hardware_interface::return_type Sts3215Hardware::write(
 {
     if (!active_)
     {
-        return hardware_interface::return_type::OK;
+        return fault_latched_ ? hardware_interface::return_type::ERROR
+                              : hardware_interface::return_type::OK;
     }
 
     std::vector<std::pair<std::uint8_t, std::uint16_t>> positions;
     positions.reserve(calibrations_.size());
     for (std::size_t i = 0; i < calibrations_.size(); ++i)
     {
-        const auto tick = radians_to_ticks(position_commands_[i], calibrations_[i]);
+        auto tick = radians_to_ticks(position_commands_[i], calibrations_[i]);
+        if (tick)
+        {
+            initial_return_allowed_[i] = false;
+        }
+        else if (initial_return_allowed_[i])
+        {
+            // 측정 오차로 상한 밖에서 시작할 때 현재 hold와 범위 안쪽 복귀만 허용한다.
+            const auto measured_tick = radians_to_ticks(position_commands_[i], feedback_calibrations_[i]);
+            if (measured_tick && *measured_tick <= initial_return_ticks_[i] &&
+                *measured_tick > calibrations_[i].max_tick)
+            {
+                tick = measured_tick;
+                initial_return_ticks_[i] = *measured_tick;
+            }
+        }
         if (!tick)
         {
             RCLCPP_ERROR(
@@ -405,6 +473,8 @@ hardware_interface::return_type Sts3215Hardware::write(
                 "관절 '%s' 명령 %.6f rad가 보정 범위를 벗어나 전체 명령을 거부함",
                 info_.joints[i].name.c_str(),
                 position_commands_[i]);
+            fault_latched_ = true;
+            disable_all_torque();
             return hardware_interface::return_type::ERROR;
         }
         positions.emplace_back(
@@ -416,30 +486,47 @@ hardware_interface::return_type Sts3215Hardware::write(
     if (!bus_.sync_write_positions(positions, error))
     {
         RCLCPP_ERROR(kLogger, "STS3215 동기 위치 명령 실패: %s", error.c_str());
+        fault_latched_ = true;
+        disable_all_torque();
         return hardware_interface::return_type::ERROR;
     }
     return hardware_interface::return_type::OK;
 }
 
-void Sts3215Hardware::disable_all_torque()
+bool Sts3215Hardware::disable_all_torque()
 {
+    active_ = false;
+    publish_ready(false);
     if (!bus_.is_open())
     {
-        return;
+        return true;
     }
 
     std::string error;
+    bool success = true;
     for (const auto &calibration : calibrations_)
     {
         if (!bus_.write_torque(
                 static_cast<std::uint8_t>(calibration.servo_id), false, error))
         {
+            success = false;
             RCLCPP_ERROR(
                 kLogger,
                 "서보 ID %d 토크 해제 실패: %s",
                 calibration.servo_id,
                 error.c_str());
         }
+    }
+    return success;
+}
+
+void Sts3215Hardware::publish_ready(bool ready)
+{
+    if (ready_publisher_ && rclcpp::ok())
+    {
+        std_msgs::msg::Bool message;
+        message.data = ready;
+        ready_publisher_->publish(message);
     }
 }
 

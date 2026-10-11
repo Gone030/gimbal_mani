@@ -8,6 +8,23 @@ ArmUpperLayerNode::ArmUpperLayerNode()
       target_projector_(this->get_logger(), this->get_clock())
 {
     apply_param_values(ArmParamLoader::declareAndLoad(*this));
+    const auto minimums = declare_parameter<std::vector<double>>("joint_min_positions", std::vector<double>{});
+    const auto maximums = declare_parameter<std::vector<double>>("joint_max_positions", std::vector<double>{});
+    if (!minimums.empty() || !maximums.empty())
+    {
+        if (minimums.size() != joint_name_.size() || maximums.size() != joint_name_.size())
+            throw std::invalid_argument("관절 제한 배열은 ARM 6축 순서의 여섯 값이어야 한다");
+        for (std::size_t i = 0; i < joint_name_.size(); ++i)
+        {
+            auto &limit = params_.kinematics.joint_limits[i];
+            if (!std::isfinite(minimums[i]) || !std::isfinite(maximums[i]) || minimums[i] > maximums[i])
+                throw std::invalid_argument("유효하지 않은 실기체 관절 제한");
+            limit.min = std::max(limit.min, minimums[i]);
+            limit.max = std::min(limit.max, maximums[i]);
+            if (limit.min > limit.max)
+                throw std::invalid_argument("모델과 실기체 관절 제한의 교집합이 없다");
+        }
+    }
     goal_.assign(joint_name_.size(), 0.0);
     home_goal_ = {0.0, -0.5 * M_PI, 0.5 * M_PI, -0.5 * M_PI, 0.0, 0.0};
     kinematics_.setParams(params_.kinematics);
@@ -1117,7 +1134,10 @@ void ArmUpperLayerNode::apply_param_values(const ArmParamValues &values)
 
 void ArmUpperLayerNode::sync_params_from_members()
 {
+    // 일반 파라미터 갱신으로 시작 시 검증한 안전 제한이 풀리지 않게 보존한다.
+    const auto limits = params_.kinematics.joint_limits;
     params_ = ArmParamLoader::toArmUpperParams(current_param_values());
+    params_.kinematics.joint_limits = limits;
 }
 
 }  // namespace gimbal_mani::arm_upper

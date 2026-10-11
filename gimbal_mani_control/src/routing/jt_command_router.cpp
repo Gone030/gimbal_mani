@@ -28,6 +28,16 @@ public:
         allowed_joints_ = declare_parameter<std::vector<std::string>>(
             "allowed_joints", std::vector<std::string>{});
         heartbeat_hz_ = declare_parameter<double>("heartbeat_hz", 10.0);
+        minimums_ = declare_parameter<std::vector<double>>("joint_min_positions", std::vector<double>{});
+        maximums_ = declare_parameter<std::vector<double>>("joint_max_positions", std::vector<double>{});
+        if (!minimums_.empty() || !maximums_.empty())
+        {
+            if (minimums_.size() != allowed_joints_.size() || maximums_.size() != allowed_joints_.size())
+                throw std::invalid_argument("라우터 관절 제한 배열 크기가 다르다");
+            for (std::size_t i = 0; i < minimums_.size(); ++i)
+                if (!std::isfinite(minimums_[i]) || !std::isfinite(maximums_[i]) || minimums_[i] > maximums_[i])
+                    throw std::invalid_argument("라우터 관절 제한이 유효하지 않다");
+        }
 
         if (mode_ != "sim_only" && mode_ != "real_only" && mode_ != "mirror")
         {
@@ -155,6 +165,14 @@ private:
                     return false;
                 }
                 target.positions[output_index] = position;
+                // 범위를 넘으면 한쪽만 전달하거나 값을 자르지 않고 양쪽 명령을 거부한다.
+                if (!minimums_.empty() &&
+                    (position < minimums_[output_index] || position > maximums_[output_index]))
+                {
+                    RCLCPP_WARN(get_logger(), "관절 '%s'가 공통 안전 범위를 벗어나 명령을 거부함",
+                                allowed_joints_[output_index].c_str());
+                    return false;
+                }
                 if (!source.velocities.empty())
                 {
                     target.velocities[output_index] = source.velocities[input_index];
@@ -203,6 +221,7 @@ private:
     std::string heartbeat_topic_;
     std::string mode_;
     std::vector<std::string> allowed_joints_;
+    std::vector<double> minimums_, maximums_;
     std::unordered_set<std::string> allowed_set_;
     double heartbeat_hz_{10.0};
 

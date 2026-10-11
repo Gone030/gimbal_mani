@@ -24,6 +24,8 @@ public:
 
     bool read_position(std::uint8_t servo_id, std::uint16_t &position, std::string &error);
     bool write_torque(std::uint8_t servo_id, bool enabled, std::string &error);
+    bool write_goal_position_verified(
+        std::uint8_t servo_id, std::uint16_t position, std::string &error);
     bool sync_write_positions(
         const std::vector<std::pair<std::uint8_t, std::uint16_t>> &positions,
         std::string &error);
@@ -48,7 +50,9 @@ private:
         const std::vector<std::uint8_t> &parameters,
         StatusPacket &status,
         std::string &error);
-    bool read_status(std::uint8_t expected_id, StatusPacket &status, std::string &error);
+    bool read_status(
+        std::uint8_t expected_id, std::size_t expected_parameters,
+        StatusPacket &status, std::string &error);
     bool write_all(const std::uint8_t *data, std::size_t size, std::string &error);
     bool read_byte(std::uint8_t &value, int timeout_ms, std::string &error);
 

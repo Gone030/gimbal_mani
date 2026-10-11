@@ -3,53 +3,62 @@ port: /dev/ttyUSB0
 baudrate: 1000000
 timeout_ms: 30
 
-# 아래 값은 예시가 아니라 활성화 차단용 자리표시자다.
+# direction은 모델 관절축과 실기체 방향 시험을 대조한 값이다.
+# HOME tick은 사용자가 맞춘 HOME 자세에서 읽은 실제값이다.
+# 안전 범위는 사용자 제공 서보 절대각도를 4096 tick/회전으로 환산했다.
+# Elbow HOME 2097과 상한 2107은 사용자가 승인한 접촉 전 여유값이다.
 # 실제 서보를 한 개씩 시험한 뒤 여섯 관절 값을 모두 측정하고 calibrated를 true로 바꾼다.
 joints:
   Shoulder_Rotation:
     id: 1
     ros_home: 0.0
-    home_tick: 0
-    direction: 1
-    min_tick: 0
-    max_tick: 4095
+    home_tick: 2063
+    # 위에서 본 ROS 증가 방향은 반시계, tick 증가 방향은 시계다.
+    direction: -1
+    min_tick: 1024
+    max_tick: 3072
 
   Shoulder_Pitch:
     id: 2
     ros_home: -1.5707963267948966
-    home_tick: 0
+    home_tick: 61
     direction: 1
     min_tick: 0
-    max_tick: 4095
+    max_tick: 2048
 
   Elbow:
     id: 3
     ros_home: 1.5707963267948966
-    home_tick: 0
+    home_tick: 2097
     direction: 1
     min_tick: 0
-    max_tick: 4095
+    max_tick: 2107
+    # 명령 상한과 별개로 정지 오차를 포함한 측정값만 허용한다.
+    feedback_max_tick: 2112
+    position_tolerance_tick: 15
 
   Wrist_Pitch:
     id: 4
     ros_home: -1.5707963267948966
-    home_tick: 0
+    home_tick: 1018
     direction: 1
     min_tick: 0
-    max_tick: 4095
+    max_tick: 1024
 
   Wrist_Roll:
     id: 5
     ros_home: 0.0
-    home_tick: 0
+    home_tick: 1978
     direction: 1
     min_tick: 0
-    max_tick: 4095
+    # 260도 환산값은 2958.22 tick이므로 범위 안쪽의 정수로 제한한다.
+    max_tick: 2958
 
   Gripper:
     id: 6
     ros_home: 0.0
-    home_tick: 0
+    home_tick: 4080
     direction: 1
-    min_tick: 0
-    max_tick: 4095
+    # HOME 4080, 안전 하한 4000에서 4095→0을 지나 실사용 열림 300까지 허용한다.
+    min_tick: 4000
+    max_tick: 300

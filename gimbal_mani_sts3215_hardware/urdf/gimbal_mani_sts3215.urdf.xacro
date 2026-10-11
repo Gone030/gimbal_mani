@@ -26,6 +26,7 @@
         <param name="direction">${sts3215_cfg['joints'][name]['direction']}</param>
         <param name="min_tick">${sts3215_cfg['joints'][name]['min_tick']}</param>
         <param name="max_tick">${sts3215_cfg['joints'][name]['max_tick']}</param>
+        <param name="feedback_max_tick">${sts3215_cfg['joints'][name].get('feedback_max_tick', sts3215_cfg['joints'][name]['max_tick'])}</param>
         <command_interface name="position"/>
         <state_interface name="position"/>
         <state_interface name="velocity"/>
