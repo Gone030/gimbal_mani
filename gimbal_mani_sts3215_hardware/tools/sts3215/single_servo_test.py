@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from dataclasses import dataclass
@@ -278,7 +279,7 @@ def run_torque(args: argparse.Namespace) -> int:
 
 def run_move_relative(args: argparse.Namespace) -> int:
     require_write_confirmation(args)
-    if abs(args.degrees) > MAX_RELATIVE_DEGREES:
+    if not math.isfinite(args.degrees) or abs(args.degrees) > MAX_RELATIVE_DEGREES:
         raise ServoError(
             f"relative move is limited to +/-{MAX_RELATIVE_DEGREES:.1f} degrees"
         )
@@ -293,11 +294,26 @@ def run_move_relative(args: argparse.Namespace) -> int:
                 f"target {target} tick is outside {MIN_POSITION_TICK}..{MAX_POSITION_TICK}"
             )
 
-        print(f"current: {current} tick ({ticks_to_degrees(current):.2f} deg raw)")
-        print(f"target:  {target} tick ({ticks_to_degrees(target):.2f} deg raw)")
-        bus.set_torque(args.servo_id, True)
-        bus.write_position(args.servo_id, target, args.speed, args.acceleration)
+        move_to_target(bus, args, current, target)
+    return 0
 
+
+def move_to_target(bus: STS3215Bus, args: argparse.Namespace, current: int, target: int) -> None:
+    # 잘못된 입력은 토크나 위치를 쓰기 전에 차단한다.
+    if not MIN_POSITION_TICK <= target <= MAX_POSITION_TICK:
+        raise ValueError("목표 위치는 0..4095 tick이어야 한다")
+    if not 1 <= args.speed <= 3400 or not 1 <= args.acceleration <= 254:
+        raise ValueError("속도는 1..3400, 가속도는 1..254이어야 한다")
+    if not math.isfinite(args.wait) or args.wait <= 0:
+        raise ValueError("대기 시간은 유한한 양수이어야 한다")
+    print(f"current: {current} tick ({ticks_to_degrees(current):.2f} deg raw)")
+    print(f"target:  {target} tick ({ticks_to_degrees(target):.2f} deg raw)")
+    reached = False
+    try:
+        # 이전 목표로 움직이지 않도록 토크를 끄고 새 목표를 먼저 기록한다.
+        bus.set_torque(args.servo_id, False)
+        bus.write_position(args.servo_id, target, args.speed, args.acceleration)
+        bus.set_torque(args.servo_id, True)
         deadline = time.monotonic() + args.wait
         while time.monotonic() < deadline:
             position = bus.read_u16(args.servo_id, ADDR_PRESENT_POSITION)
@@ -306,13 +322,29 @@ def run_move_relative(args: argparse.Namespace) -> int:
                 f"position: {position} tick ({ticks_to_degrees(position):.2f} deg raw), "
                 f"moving={bool(moving)}"
             )
-            if not moving:
+            if not moving and abs(position - target) <= 5:
+                reached = True
                 break
-            time.sleep(0.1)
+            time.sleep(0.5)
 
         final_position = bus.read_u16(args.servo_id, ADDR_PRESENT_POSITION)
         print(f"final:   {final_position} tick ({ticks_to_degrees(final_position):.2f} deg raw)")
-        print("torque remains enabled; use the torque-off command when it is mechanically safe")
+        if not reached:
+            raise ServoError("목표 위치 도달 시간이 초과됐다")
+    finally:
+        # 실패나 사용자 중단 시에는 토크를 해제한다. 정상 완료 시에는 옵션을 따른다.
+        if not reached or args.release_torque:
+            bus.set_torque(args.servo_id, False)
+            print("torque_enabled: False (해제 확인)")
+        else:
+            print("토크 유지 중: 해제하려면 torque off를 실행한다")
+
+
+def run_move_absolute(args: argparse.Namespace) -> int:
+    require_write_confirmation(args)
+    with STS3215Bus(args.port, args.baudrate, args.timeout) as bus:
+        before = read_status(bus, args.servo_id)
+        move_to_target(bus, args, before["position"], args.ticks)
     return 0
 
 
@@ -349,7 +381,18 @@ def build_parser() -> argparse.ArgumentParser:
     move_parser.add_argument("--acceleration", type=int, default=10)
     move_parser.add_argument("--wait", type=float, default=3.0)
     move_parser.add_argument("--confirm-detached", action="store_true")
+    move_parser.add_argument("--release-torque", action="store_true", help="정상 이동 후 토크 해제")
     move_parser.set_defaults(handler=run_move_relative)
+
+    absolute_parser = subparsers.add_parser("move-absolute", help="절대 원시 위치로 이동 (중앙: 2048 tick)")
+    add_bus_arguments(absolute_parser)
+    absolute_parser.add_argument("--ticks", type=int, required=True)
+    absolute_parser.add_argument("--speed", type=int, default=100)
+    absolute_parser.add_argument("--acceleration", type=int, default=10)
+    absolute_parser.add_argument("--wait", type=float, default=30.0)
+    absolute_parser.add_argument("--confirm-detached", action="store_true")
+    absolute_parser.add_argument("--release-torque", action="store_true", help="정상 이동 후 토크 해제")
+    absolute_parser.set_defaults(handler=run_move_absolute)
 
     return parser
 
