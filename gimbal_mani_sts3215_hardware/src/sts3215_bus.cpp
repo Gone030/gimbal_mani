@@ -23,6 +23,7 @@ constexpr std::uint8_t kInstructionRead = 0x02;
 constexpr std::uint8_t kInstructionWrite = 0x03;
 constexpr std::uint8_t kInstructionSyncWrite = 0x83;
 constexpr std::uint8_t kAddressTorqueEnable = 40;
+constexpr std::uint8_t kAddressAcceleration = 41;
 constexpr std::uint8_t kAddressGoalPosition = 42;
 constexpr std::uint8_t kAddressPresentPosition = 56;
 
@@ -355,14 +356,72 @@ bool Sts3215Bus::write_torque(
         error))
         return false;
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    StatusPacket status;
-    if (!request(servo_id, kInstructionRead, {kAddressTorqueEnable, 1}, status, error))
+    bool actual = false;
+    if (!read_torque(servo_id, actual, error))
         return false;
-    if (status.parameters.size() != 1 || status.parameters[0] != (enabled ? 1 : 0))
+    if (actual != enabled)
     {
         error = "토크 기록 확인 실패";
         return false;
     }
+    return true;
+}
+
+bool Sts3215Bus::read_torque(std::uint8_t servo_id, bool &enabled, std::string &error)
+{
+    StatusPacket status;
+    if (!request(servo_id, kInstructionRead, {kAddressTorqueEnable, 1}, status, error))
+        return false;
+    if (status.parameters[0] > 1)
+    {
+        error = "토크 상태 응답이 올바르지 않음";
+        return false;
+    }
+    enabled = status.parameters[0] == 1;
+    return true;
+}
+
+bool Sts3215Bus::read_goal_and_torque(
+    std::uint8_t servo_id, std::uint16_t &goal, bool &enabled, std::string &error)
+{
+    // 토크 레지스터부터 목표 위치까지 한 번에 읽는다.
+    StatusPacket status;
+    if (!request(servo_id, kInstructionRead, {kAddressTorqueEnable, 4}, status, error))
+        return false;
+    if (status.parameters[0] > 1)
+    {
+        error = "토크 상태 응답이 올바르지 않음";
+        return false;
+    }
+    enabled = status.parameters[0] == 1;
+    goal = static_cast<std::uint16_t>(status.parameters[2] | (status.parameters[3] << 8U));
+    return true;
+}
+
+bool Sts3215Bus::read_drive_feedback(
+    std::uint8_t servo_id, DriveFeedback &feedback, std::string &error)
+{
+    // 현재 위치(56)부터 모터 전류(69~70)까지 같은 응답으로 읽는다.
+    StatusPacket status;
+    if (!request(servo_id, kInstructionRead, {kAddressPresentPosition, 15}, status, error))
+        return false;
+    const auto word = [&status](std::size_t offset) {
+        return static_cast<std::uint16_t>(
+            status.parameters[offset] | (status.parameters[offset + 1] << 8U));
+    };
+    const auto signed_value = [](std::uint16_t value, int sign_bit) {
+        const int sign = 1 << sign_bit;
+        const int magnitude = value & (sign - 1);
+        return value & sign ? -magnitude : magnitude;
+    };
+    feedback.position = word(0);
+    feedback.speed = signed_value(word(2), 15);
+    feedback.output_pwm = signed_value(word(4), 10);
+    feedback.voltage = status.parameters[6];
+    feedback.status = status.parameters[9];
+    feedback.moving = status.parameters[10] != 0;
+    feedback.internal_target = word(11);
+    feedback.current = signed_value(word(13), 15);
     return true;
 }
 
@@ -374,20 +433,44 @@ bool Sts3215Bus::write_goal_position_verified(
         error = "초기 위치가 원시 tick 범위 밖임";
         return false;
     }
-    if (!write_packet(servo_id, kInstructionWrite,
-            {kAddressGoalPosition, static_cast<std::uint8_t>(position & 0xFFU),
-             static_cast<std::uint8_t>(position >> 8U)}, error))
+    const std::vector<std::uint8_t> registers{kAddressGoalPosition,
+        static_cast<std::uint8_t>(position & 0xFFU),
+        static_cast<std::uint8_t>(position >> 8U)};
+    return write_position_registers_verified(servo_id, registers, error);
+}
+
+bool Sts3215Bus::write_position_profile_verified(
+    std::uint8_t servo_id, std::uint16_t position, std::uint16_t speed,
+    std::uint8_t acceleration, std::string &error)
+{
+    if (position > 4095 || speed == 0 || speed > 3400 || acceleration == 0 || acceleration == 255)
+    {
+        error = "시작 위치·속도·가속도가 명령 범위 밖임";
+        return false;
+    }
+    // 가속도부터 위치·시간·속도까지 한 명령으로 기록한다.
+    const std::vector<std::uint8_t> registers{kAddressAcceleration, acceleration,
+        static_cast<std::uint8_t>(position & 0xFFU),
+        static_cast<std::uint8_t>(position >> 8U), 0, 0,
+        static_cast<std::uint8_t>(speed & 0xFFU),
+        static_cast<std::uint8_t>(speed >> 8U)};
+    return write_position_registers_verified(servo_id, registers, error);
+}
+
+bool Sts3215Bus::write_position_registers_verified(
+    std::uint8_t servo_id, const std::vector<std::uint8_t> &registers, std::string &error)
+{
+    if (!write_packet(servo_id, kInstructionWrite, registers, error))
         return false;
     // 쓰기 응답이 꺼진 서보도 있으므로 목표 레지스터를 다시 읽어 확인한다.
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     StatusPacket status;
-    if (!request(servo_id, kInstructionRead, {kAddressGoalPosition, 2}, status, error))
+    if (!request(servo_id, kInstructionRead,
+            {registers.front(), static_cast<std::uint8_t>(registers.size() - 1)}, status, error))
         return false;
-    if (status.parameters.size() != 2 ||
-        (static_cast<unsigned>(status.parameters[0]) |
-         (static_cast<unsigned>(status.parameters[1]) << 8U)) != position)
+    if (!std::equal(status.parameters.begin(), status.parameters.end(), registers.begin() + 1))
     {
-        error = "초기 목표 위치 기록 확인 실패";
+        error = "초기 위치 명령의 레지스터 기록 확인 실패";
         return false;
     }
     return true;

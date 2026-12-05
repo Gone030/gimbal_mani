@@ -62,6 +62,10 @@ install(PROGRAMS tools/sts3215/home_recovery.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME home_recovery
 )
+install(PROGRAMS scripts/startup_home.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME startup_home
+)
 install(FILES tools/sts3215/single_servo_test.py
   DESTINATION lib/${PROJECT_NAME})
 

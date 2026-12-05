@@ -26,7 +26,14 @@
         <param name="direction">${sts3215_cfg['joints'][name]['direction']}</param>
         <param name="min_tick">${sts3215_cfg['joints'][name]['min_tick']}</param>
         <param name="max_tick">${sts3215_cfg['joints'][name]['max_tick']}</param>
+        <param name="feedback_min_tick">${sts3215_cfg['joints'][name].get('feedback_min_tick', sts3215_cfg['joints'][name]['min_tick'])}</param>
         <param name="feedback_max_tick">${sts3215_cfg['joints'][name].get('feedback_max_tick', sts3215_cfg['joints'][name]['max_tick'])}</param>
+        <xacro:if value="${'motion_speed' in sts3215_cfg['joints'][name]}">
+          <param name="motion_speed">${sts3215_cfg['joints'][name]['motion_speed']}</param>
+        </xacro:if>
+        <xacro:if value="${'motion_acceleration' in sts3215_cfg['joints'][name]}">
+          <param name="motion_acceleration">${sts3215_cfg['joints'][name]['motion_acceleration']}</param>
+        </xacro:if>
         <command_interface name="position"/>
         <state_interface name="position"/>
         <state_interface name="velocity"/>

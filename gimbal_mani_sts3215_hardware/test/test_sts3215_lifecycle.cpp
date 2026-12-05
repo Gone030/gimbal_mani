@@ -51,8 +51,14 @@ public:
         std::lock_guard<std::mutex> guard(mutex_);
         return registers_[id - 1][address];
     }
+    std::vector<std::vector<int>> sync_write_ids()
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return sync_write_ids_;
+    }
     std::string path;
     std::atomic<bool> reject_goal{false};
+    std::atomic<int> gripper_position_after_goal{-1};
     // 1: 이전 ID+쓰기 ACK, 2: 다른 ID만, 3: 오류 플래그, 4: 체크섬 손상.
     std::atomic<int> response_mode{0};
 private:
@@ -69,14 +75,37 @@ private:
             if (packet.size() < 4 || packet.size() < static_cast<size_t>(packet[3]) + 4)
                 continue;
             const int id = packet[2], instruction = packet[4];
+            if (id == 0xFE && instruction == 0x83 && packet.size() >= 11 &&
+                packet[5] == 42 && packet[6] == 2)
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                auto &ids = sync_write_ids_.emplace_back();
+                for (std::size_t i = 7; i + 2 < packet.size() - 1; i += 3)
+                    ids.push_back(packet[i]);
+            }
             if (id >= 1 && id <= 6 && packet.size() >= 8)
             {
                 std::lock_guard<std::mutex> guard(mutex_);
                 auto &r = registers_[id - 1];
                 const int address = packet[5];
-                if (instruction == 3 && !(reject_goal && address == 42))
+                if (instruction == 3)
+                {
                     for (size_t i = 6; i + 1 < packet.size(); ++i)
-                        r[address + i - 6] = packet[i];
+                    {
+                        const auto register_address = address + i - 6;
+                        if (!reject_goal || (register_address != 42 && register_address != 43))
+                            r[register_address] = packet[i];
+                    }
+                    if (id == 6 && address == 41)
+                    {
+                        const int changed = gripper_position_after_goal.exchange(-1);
+                        if (changed >= 0)
+                        {
+                            r[56] = changed & 255;
+                            r[57] = changed >> 8;
+                        }
+                    }
+                }
                 if (instruction == 2)
                 {
                     const int count = packet[6];
@@ -115,6 +144,7 @@ private:
     std::thread worker_;
     std::mutex mutex_;
     std::array<std::array<unsigned char, 80>, 6> registers_{};
+    std::vector<std::vector<int>> sync_write_ids_;
 };
 
 hardware_interface::HardwareInfo info(const std::string &port)
@@ -163,6 +193,35 @@ TEST(Sts3215Lifecycle, InitialPositionAndShutdown)
     for (int id = 1; id <= 6; ++id) EXPECT_EQ(mock.reg(id, 40), 0);
 }
 
+TEST(Sts3215Lifecycle, SendsOnlyChangedRawPositionTicks)
+{
+    ServoEmulator mock;
+    Sts3215Hardware hardware;
+    rclcpp_lifecycle::State state;
+    ASSERT_EQ(hardware.on_init(info(mock.path)), Callback::SUCCESS);
+    ASSERT_EQ(hardware.on_configure(state), Callback::SUCCESS);
+    ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
+    auto commands = hardware.export_command_interfaces();
+    const rclcpp::Time time(0);
+    const auto period = rclcpp::Duration::from_seconds(0.02);
+    const double radians_per_tick = gimbal_mani::hardware::kTwoPi / 4096.0;
+
+    ASSERT_EQ(hardware.write(time, period), hardware_interface::return_type::OK);
+    // 읽기 응답을 받으면 앞선 동기 쓰기 패킷도 처리된 상태다.
+    ASSERT_EQ(hardware.read(time, period), hardware_interface::return_type::OK);
+    EXPECT_TRUE(mock.sync_write_ids().empty());
+
+    commands[1].set_value(radians_per_tick);
+    ASSERT_EQ(hardware.write(time, period), hardware_interface::return_type::OK);
+    commands[1].set_value(1.25 * radians_per_tick);
+    ASSERT_EQ(hardware.write(time, period), hardware_interface::return_type::OK);
+    commands[1].set_value(2 * radians_per_tick);
+    commands[5].set_value(-radians_per_tick);
+    ASSERT_EQ(hardware.write(time, period), hardware_interface::return_type::OK);
+    ASSERT_EQ(hardware.read(time, period), hardware_interface::return_type::OK);
+    EXPECT_EQ(mock.sync_write_ids(), (std::vector<std::vector<int>>{{2}, {2, 6}}));
+}
+
 TEST(Sts3215Lifecycle, FeedbackMarginOnlyAllowsInitialInwardReturn)
 {
     ServoEmulator mock;
@@ -180,8 +239,9 @@ TEST(Sts3215Lifecycle, FeedbackMarginOnlyAllowsInitialInwardReturn)
     const auto write = [&] {
         return hardware.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.02));
     };
-    EXPECT_EQ(write(), hardware_interface::return_type::OK);
     const double radians_per_tick = gimbal_mani::hardware::kTwoPi / 4096.0;
+    commands[2].set_value(13 * radians_per_tick);
+    EXPECT_EQ(write(), hardware_interface::return_type::OK);
     commands[2].set_value(11 * radians_per_tick);
     EXPECT_EQ(write(), hardware_interface::return_type::OK);
     commands[2].set_value(10 * radians_per_tick);
@@ -190,6 +250,59 @@ TEST(Sts3215Lifecycle, FeedbackMarginOnlyAllowsInitialInwardReturn)
     commands[2].set_value(11 * radians_per_tick);
     EXPECT_EQ(write(), hardware_interface::return_type::ERROR);
     for (int id = 1; id <= 6; ++id) EXPECT_EQ(mock.reg(id, 40), 0);
+}
+
+TEST(Sts3215Lifecycle, GripperBelowCommandRangeReturnsToLowerBoundary)
+{
+    ServoEmulator mock;
+    mock.position(6, 985);
+    auto config = info(mock.path);
+    auto & parameters = config.joints[5].parameters;
+    parameters["home_tick"] = "1050";
+    parameters["ros_home"] = "0.07669903939428206";
+    parameters["min_tick"] = "1000";
+    parameters["max_tick"] = "2000";
+    parameters["feedback_min_tick"] = "950";
+    Sts3215Hardware hardware;
+    rclcpp_lifecycle::State state;
+    ASSERT_EQ(hardware.on_init(config), Callback::SUCCESS);
+    ASSERT_EQ(hardware.on_configure(state), Callback::SUCCESS);
+    ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
+
+    // 클램프된 초기 목표로 이동한 뒤에도 제어기의 시작 목표는 985틱일 수 있다.
+    mock.position(6, 1000);
+    const auto period = rclcpp::Duration::from_seconds(0.02);
+    ASSERT_EQ(hardware.read(rclcpp::Time(0), period), hardware_interface::return_type::OK);
+    const auto write = [&] { return hardware.write(rclcpp::Time(0), period); };
+    auto commands = hardware.export_command_interfaces();
+    const double radians_per_tick = gimbal_mani::hardware::kTwoPi / 4096.0;
+    EXPECT_DOUBLE_EQ(commands[5].get_value(), 0.0);
+    commands[5].set_value(-15 * radians_per_tick);
+    ASSERT_EQ(write(), hardware_interface::return_type::OK);
+    EXPECT_EQ(mock.reg(6, 42) + 256 * mock.reg(6, 43), 1000);
+
+    commands[5].set_value(-10 * radians_per_tick);
+    ASSERT_EQ(write(), hardware_interface::return_type::OK);
+    EXPECT_EQ(mock.reg(6, 42) + 256 * mock.reg(6, 43), 1000);
+    commands[5].set_value(0.0);
+    ASSERT_EQ(write(), hardware_interface::return_type::OK);
+    commands[5].set_value(-10 * radians_per_tick);
+    EXPECT_EQ(write(), hardware_interface::return_type::ERROR);
+}
+
+TEST(Sts3215Lifecycle, StartupHoldUsesPositionReadBeforeTorque)
+{
+    ServoEmulator mock;
+    mock.gripper_position_after_goal = 2080;
+    Sts3215Hardware hardware;
+    rclcpp_lifecycle::State state;
+    ASSERT_EQ(hardware.on_init(info(mock.path)), Callback::SUCCESS);
+    ASSERT_EQ(hardware.on_configure(state), Callback::SUCCESS);
+    ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
+    EXPECT_EQ(mock.reg(6, 42) + 256 * mock.reg(6, 43), 2080);
+    auto commands = hardware.export_command_interfaces();
+    EXPECT_DOUBLE_EQ(commands[5].get_value(), 32 * gimbal_mani::hardware::kTwoPi / 4096.0);
+    EXPECT_EQ(mock.reg(6, 40), 1);
 }
 
 TEST(Sts3215Lifecycle, BoundedHoldFromFeedbackMarginKeepsTorque)

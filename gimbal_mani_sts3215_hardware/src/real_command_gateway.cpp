@@ -7,6 +7,7 @@
 #include <trajectory_msgs/msg/joint_trajectory_point.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -54,6 +55,8 @@ public:
             controller_output_topic_, 10);
         canonical_joint_state_publisher_ = create_publisher<sensor_msgs::msg::JointState>(
             joint_state_output_topic_, rclcpp::SensorDataQoS());
+        output_enabled_publisher_ = create_publisher<std_msgs::msg::Bool>(
+            "/real/arm/output_enabled", rclcpp::QoS(1).reliable().transient_local());
 
         command_subscription_ = create_subscription<trajectory_msgs::msg::JointTrajectory>(
             command_input_topic_, 10,
@@ -72,7 +75,7 @@ public:
             [this](const std_msgs::msg::Bool::SharedPtr message)
             {
                 hardware_ready_ = message->data;
-                last_ready_ = now();
+                last_ready_ = Clock::now();
                 if (!hardware_ready_)
                 {
                     enabled_ = false;
@@ -99,14 +102,16 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+
     bool ready_fresh() const
     {
-        return hardware_ready_ && (now() - last_ready_).seconds() <= 0.5;
+        return hardware_ready_ && Clock::now() - last_ready_ <= std::chrono::milliseconds(500);
     }
     bool heartbeat_fresh() const
     {
         return received_heartbeat_ &&
-               (now() - last_heartbeat_).seconds() <= heartbeat_timeout_sec_;
+               Clock::now() - last_heartbeat_ <= std::chrono::duration<double>(heartbeat_timeout_sec_);
     }
 
     bool command_valid(const trajectory_msgs::msg::JointTrajectory &message) const
@@ -161,7 +166,7 @@ private:
 
     void on_heartbeat(const std_msgs::msg::Empty::SharedPtr)
     {
-        last_heartbeat_ = now();
+        last_heartbeat_ = Clock::now();
         received_heartbeat_ = true;
         if (heartbeat_fresh())
         {
@@ -201,7 +206,7 @@ private:
         }
         latest_positions_ = std::move(ordered);
         has_joint_state_ = true;
-        last_state_ = now();
+        last_state_ = Clock::now();
         canonical_joint_state_publisher_->publish(*message);
     }
 
@@ -239,15 +244,17 @@ private:
         {
             enabled_ = false;
             has_joint_state_ = false;
-            return;
         }
-        if (enabled_ && !heartbeat_fresh() && !timeout_hold_sent_)
+        else if (enabled_ && !heartbeat_fresh() && !timeout_hold_sent_)
         {
             RCLCPP_ERROR(get_logger(), "PC heartbeat 시간 초과: 안전 범위 내 정지 목표를 적용함");
             publish_hold();
             timeout_hold_sent_ = true;
             enabled_ = false;
         }
+        std_msgs::msg::Bool status;
+        status.data = enabled_;
+        output_enabled_publisher_->publish(status);
     }
 
     void publish_hold()
@@ -280,11 +287,11 @@ private:
     std::string command_input_topic_;
     bool state_fresh() const
     {
-        return has_joint_state_ && (now() - last_state_).seconds() <= 0.5;
+        return has_joint_state_ && Clock::now() - last_state_ <= std::chrono::milliseconds(500);
     }
     bool hardware_ready_{false};
-    rclcpp::Time last_ready_{0, 0, RCL_ROS_TIME};
-    rclcpp::Time last_state_{0, 0, RCL_ROS_TIME};
+    Clock::time_point last_ready_{};
+    Clock::time_point last_state_{};
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr ready_subscription_;
     std::string controller_output_topic_;
     std::string heartbeat_topic_;
@@ -302,11 +309,12 @@ private:
     bool received_heartbeat_{false};
     bool has_joint_state_{false};
     bool timeout_hold_sent_{false};
-    rclcpp::Time last_heartbeat_{0, 0, RCL_ROS_TIME};
+    Clock::time_point last_heartbeat_{};
     std::vector<double> latest_positions_;
 
     rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr controller_publisher_;
     rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr canonical_joint_state_publisher_;
+    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr output_enabled_publisher_;
     rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr command_subscription_;
     rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr heartbeat_subscription_;
     rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr home_subscription_;

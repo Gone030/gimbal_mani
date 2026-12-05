@@ -1,12 +1,11 @@
-calibrated: false
-port: /dev/ttyUSB0
+calibrated: true
+port: /dev/ttyACM0
 baudrate: 1000000
 timeout_ms: 30
 
 # direction은 모델 관절축과 실기체 방향 시험을 대조한 값이다.
 # HOME tick은 사용자가 맞춘 HOME 자세에서 읽은 실제값이다.
 # 안전 범위는 사용자 제공 서보 절대각도를 4096 tick/회전으로 환산했다.
-# Elbow HOME 2097과 상한 2107은 사용자가 승인한 접촉 전 여유값이다.
 # 실제 서보를 한 개씩 시험한 뒤 여섯 관절 값을 모두 측정하고 calibrated를 true로 바꾼다.
 joints:
   Shoulder_Rotation:
@@ -17,33 +16,37 @@ joints:
     direction: -1
     min_tick: 1024
     max_tick: 3072
+    motion_speed: 180
+    motion_acceleration: 5
 
   Shoulder_Pitch:
     id: 2
-    ros_home: -1.5707963267948966
-    home_tick: 61
+    ros_home: -0.9948376736367679
+    home_tick: 1425
     direction: 1
-    min_tick: 0
-    max_tick: 2048
+    min_tick: 1000
+    max_tick: 2000
+    # 940틱까지 측정하고, 명령 하한 안쪽으로 HOME 복귀를 허용한다.
+    feedback_min_tick: 940
 
   Elbow:
     id: 3
     ros_home: 1.5707963267948966
-    home_tick: 2097
+    home_tick: 2080
     direction: 1
     min_tick: 0
-    max_tick: 2107
-    # 명령 상한과 별개로 정지 오차를 포함한 측정값만 허용한다.
-    feedback_max_tick: 2112
+    max_tick: 2105
+    # 실측 접촉 위치까지 읽고, 명령 상한 안쪽으로 HOME 복귀를 허용한다.
+    feedback_max_tick: 2118
     position_tolerance_tick: 15
 
   Wrist_Pitch:
     id: 4
     ros_home: -1.5707963267948966
-    home_tick: 1018
+    home_tick: 1115
     direction: 1
-    min_tick: 0
-    max_tick: 1024
+    min_tick: 350
+    max_tick: 1924
 
   Wrist_Roll:
     id: 5
@@ -56,9 +59,11 @@ joints:
 
   Gripper:
     id: 6
-    ros_home: 0.0
-    home_tick: 4080
+    # 닫힘 1000틱을 ROS 0rad로 두고, HOME은 50틱 열린 자세다.
+    ros_home: 0.07669903939428206
+    home_tick: 1050
     direction: 1
-    # HOME 4080, 안전 하한 4000에서 4095→0을 지나 실사용 열림 300까지 허용한다.
-    min_tick: 4000
-    max_tick: 300
+    min_tick: 1000
+    max_tick: 2000
+    # 닫힘 목표 아래 50틱은 측정 오차로 허용한다.
+    feedback_min_tick: 950

@@ -170,7 +170,7 @@
       link="Upper_Arm" />
     <axis
       xyz="1 0 0" />
-    <limit lower="-1.5708" upper="1.5708" effort="10" velocity="2.0"/>
+    <limit lower="-1.6474953661891787" upper="1.5708" effort="10" velocity="2.0"/>
   </joint>
   <link
     name="Lower_Arm">
@@ -423,6 +423,6 @@
       link="Moving_Jaw" />
     <axis
       xyz="0 0 1" />
-    <limit lower="0.0" upper="1.5" effort="10" velocity="2.0"/>
+    <limit lower="0.0" upper="1.533980787885641" effort="10" velocity="2.0"/>
   </joint>
 </robot>
