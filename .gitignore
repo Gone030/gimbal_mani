@@ -3,4 +3,5 @@
 /log/
 /__pycache__/
 *.pyc
+AGENTS.md
 /.vscode/
