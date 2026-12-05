@@ -26,7 +26,9 @@ ArmUpperLayerNode::ArmUpperLayerNode()
         }
     }
     goal_.assign(joint_name_.size(), 0.0);
-    home_goal_ = {0.0, -0.5 * M_PI, 0.5 * M_PI, -0.5 * M_PI, 0.0, 0.0};
+    const auto shoulder_pitch_home = declare_parameter<double>("shoulder_pitch_home_position", -0.5 * M_PI);
+    const auto gripper_home = declare_parameter<double>("gripper_home_position", 0.0);
+    home_goal_ = {0.0, shoulder_pitch_home, 0.5 * M_PI, -0.5 * M_PI, 0.0, gripper_home};
     kinematics_.setParams(params_.kinematics);
     kinematics_.setLogger(this->get_logger(), this->get_clock());
     target_lock_.setParams(params_.target_lock);

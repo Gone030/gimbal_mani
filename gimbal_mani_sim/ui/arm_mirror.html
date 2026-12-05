@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARM 동시 제어</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px/1.55 system-ui, sans-serif;
+      color: #e7edf0;
+      background: #11161a;
+      --surface: #192125;
+      --border: #344044;
+      --muted: #a9b7bb;
+      --accent: #83e3c0;
+      --warn: #ffc38f;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(1230px, calc(100% - 40px)); margin: 52px auto; }
+    h1 { margin: 0; font-size: clamp(1.8rem, 4vw, 2.8rem); letter-spacing: -.045em; }
+    header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+    button, input { font: inherit; }
+    button {
+      min-height: 44px; padding: 9px 18px; border: 1px solid transparent; border-radius: 8px;
+      background: var(--accent); color: #0b241b; font-weight: 700; cursor: pointer;
+    }
+    button:disabled { background: #283237; color: var(--muted); border-color: var(--border); cursor: default; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    .status {
+      margin: 22px 0; padding: 14px 18px; border: 1px solid var(--border); border-radius: 10px;
+      background: var(--surface);
+    }
+    .connections { display: flex; flex-wrap: wrap; gap: 10px 26px; color: var(--muted); }
+    .connections strong { margin-left: 5px; }
+    .status-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+    .current-summary { display: flex; align-items: center; gap: 10px; }
+    .current-summary span, .current-summary small { display: block; }
+    .current-summary small { color: var(--muted); }
+    .current-ring {
+      --fill: 0%;
+      --ring-color: var(--accent);
+      display: grid; place-items: center; inline-size: 64px; block-size: 64px; border-radius: 50%;
+      background: radial-gradient(closest-side, var(--surface) 85%, transparent 87%),
+        conic-gradient(var(--ring-color) var(--fill), var(--border) 0);
+      font-size: .83rem; font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+    .current-ring.warn { --ring-color: var(--warn); }
+    .ok { color: var(--accent); }
+    .warn { color: var(--warn); }
+    .muted { color: var(--muted); }
+    #message, #error { margin: 9px 0 0; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; min-width: 855px; border-collapse: collapse; background: var(--surface); }
+    th, td { padding: 13px 15px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    thead th { font-size: .82rem; font-weight: 650; color: var(--muted); }
+    thead tr:first-child th[colspan] { text-align: center; }
+    thead tr:first-child th:first-child, tbody th { text-align: left; }
+    tbody th { font-weight: 630; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    td { font-variant-numeric: tabular-nums; }
+    .servo-id { display: block; color: var(--muted); font-size: .78rem; font-weight: 400; }
+    .target { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+    .target output { min-width: 10ch; }
+    input[type=range] { width: clamp(120px, 16vw, 220px); margin: 0; accent-color: var(--accent); cursor: pointer; }
+    input[type=range]:disabled { opacity: .45; cursor: default; }
+    #hint { color: var(--muted); margin-top: 12px; font-size: .85rem; }
+    @media (max-width: 600px) { main { width: calc(100% - 24px); margin: 24px auto; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>ARM 동시 제어</h1>
+      <button id="home" type="button" disabled>HOME 이동</button>
+    </header>
+
+    <div class="status">
+      <div class="status-top">
+        <div class="connections">
+          <span>실기체 <strong id="realConnection">대기</strong></span>
+          <span>Gazebo <strong id="simConnection">대기</strong></span>
+          <span>실기체 명령 <strong id="output">대기</strong></span>
+        </div>
+        <div class="current-summary">
+          <output id="currentGauge" class="current-ring" aria-labelledby="currentLabel"
+                  aria-live="off">—</output>
+          <div>
+            <span id="currentLabel">서보 전류 합계 (추정, mA)</span>
+            <small id="currentLimit">보드 한도 —</small>
+          </div>
+        </div>
+      </div>
+      <p id="message" role="status">ROS 상태를 기다리는 중입니다.</p>
+      <p id="error" class="warn" role="alert" hidden></p>
+    </div>
+
+    <div class="table-wrap">
+      <table aria-label="실기체와 Gazebo의 ARM 관절 상태 및 목표">
+        <thead>
+          <tr>
+            <th scope="col" rowspan="2">관절</th>
+            <th scope="colgroup" colspan="3">실기체</th>
+            <th scope="colgroup" colspan="2">Gazebo</th>
+            <th scope="col" rowspan="2">각도 차이 °</th>
+            <th scope="col" rowspan="2">목표 슬라이더</th>
+          </tr>
+          <tr>
+            <th scope="col">토크</th>
+            <th scope="col">현재 각도 °</th>
+            <th scope="col">속도 °/s</th>
+            <th scope="col">현재 각도 °</th>
+            <th scope="col">속도 °/s</th>
+          </tr>
+        </thead>
+        <tbody id="joints"></tbody>
+      </table>
+    </div>
+    <p id="hint">HOME 도달 후 슬라이더를 놓으면 두 장치에 같은 목표가 전달됩니다. 각도와 속도는 ROS 관절 기준입니다.</p>
+  </main>
+
+  <template id="jointRow">
+    <tr>
+      <th scope="row"><span class="name"></span><span class="servo-id"></span></th>
+      <td class="torque">—</td>
+      <td class="real_angle">—</td>
+      <td class="real_speed">—</td>
+      <td class="sim_angle">—</td>
+      <td class="sim_speed">—</td>
+      <td class="delta">—</td>
+      <td>
+        <div class="target">
+          <output></output>
+          <input type="range" min="0" max="1000" step="1" disabled>
+        </div>
+      </td>
+    </tr>
+  </template>
+  <script>
+    const home = document.querySelector('#home');
+    const tbody = document.querySelector('#joints');
+    const message = document.querySelector('#message');
+    const error = document.querySelector('#error');
+    const currentGauge = document.querySelector('#currentGauge');
+    const currentLimit = document.querySelector('#currentLimit');
+    const integerFormat = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 0});
+    const rows = new Map();
+    const measurements = ['real_angle', 'real_speed', 'sim_angle', 'sim_speed'];
+    let state = null;
+    let sending = false;
+
+    function format(number, digits = 2) {
+      return number == null ? '—' : number.toFixed(digits);
+    }
+
+    function showConnection(id, connected, available, unavailable) {
+      const indicator = document.querySelector(id);
+      indicator.textContent = connected == null ? '대기' : connected ? available : unavailable;
+      indicator.className = connected ? 'ok' : 'muted';
+    }
+
+    function showCurrent(currentMa, limitMa) {
+      const hasLimit = Number.isFinite(limitMa) && limitMa > 0;
+      const hasCurrent = Number.isFinite(currentMa) && currentMa >= 0;
+      const fill = hasCurrent && hasLimit ? Math.min(100, currentMa / limitMa * 100) : 0;
+      currentGauge.textContent = hasCurrent ? integerFormat.format(currentMa) : '—';
+      currentGauge.style.setProperty('--fill', `${fill}%`);
+      currentGauge.classList.toggle('warn', hasCurrent && hasLimit && currentMa >= limitMa);
+      currentLimit.textContent = hasLimit ? `보드 한도 ${integerFormat.format(limitMa)} mA` : '보드 한도 —';
+    }
+
+    function controls() {
+      home.disabled = sending || !state?.can_home;
+      for (const row of rows.values()) {
+        row.slider.disabled = sending || !state?.can_jog || row.low === row.high;
+        if (row.slider.disabled) row.editing = false;
+      }
+    }
+
+    async function send(path, payload = {}) {
+      if (sending) return;
+      sending = true;
+      error.hidden = true;
+      controls();
+      try {
+        const response = await fetch(path, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(2000),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message);
+        message.textContent = result.message;
+        state = null;
+      } catch (failure) {
+        error.textContent = failure.message;
+        error.hidden = false;
+      } finally {
+        sending = false;
+        controls();
+      }
+    }
+
+    function createRow(joint) {
+      const template = document.querySelector('#jointRow');
+      const line = template.content.firstElementChild.cloneNode(true);
+      line.querySelector('.name').textContent = joint.name.replace('_', ' ');
+      line.querySelector('.servo-id').textContent = `ID ${joint.id}`;
+      const slider = line.querySelector('input');
+      const value = line.querySelector('output');
+      slider.setAttribute('aria-label', `${joint.name} 목표 각도`);
+      const row = {line, slider, value, editing: false, low: joint.low, high: joint.high};
+      slider.addEventListener('input', () => {
+        row.editing = true;
+        const preview = row.low + Number(slider.value) / 1000 * (row.high - row.low);
+        value.textContent = `예정 목표 ${format(preview)}°`;
+        slider.setAttribute('aria-valuetext', `${format(preview)}도`);
+      });
+      slider.addEventListener('change', () => {
+        row.editing = false;
+        send('/api/jog', {joint: joint.name, fraction: Number(slider.value) / 1000});
+      });
+      slider.addEventListener('pointercancel', () => { row.editing = false; });
+      slider.addEventListener('blur', () => { row.editing = false; });
+      rows.set(joint.name, row);
+      tbody.append(line);
+      return row;
+    }
+
+    function update(next) {
+      state = next;
+      showConnection('#realConnection', next.real_connected, '연결', '상태 없음');
+      showConnection('#simConnection', next.sim_connected, '연결', '상태 없음');
+      showConnection('#output', next.output_enabled, '활성', '차단');
+      showCurrent(next.total_current_ma, next.board_current_limit_ma);
+      message.textContent = next.message;
+      for (const joint of next.joints) {
+        const row = rows.get(joint.name) ?? createRow(joint);
+        row.low = joint.low;
+        row.high = joint.high;
+        for (const field of measurements) row.line.querySelector(`.${field}`).textContent = format(joint[field]);
+        const torque = row.line.querySelector('.torque');
+        torque.textContent = joint.torque ?? '—';
+        torque.className = `torque ${joint.torque === 'ON' ? 'ok' : joint.torque === 'OFF' ? 'warn' : 'muted'}`;
+        const delta = row.line.querySelector('.delta');
+        const difference = joint.real_angle == null || joint.sim_angle == null
+          ? null : Math.abs(joint.real_angle - joint.sim_angle);
+        delta.textContent = format(difference);
+        delta.classList.toggle('warn', difference != null && difference > joint.tolerance);
+        if (!row.editing || !next.can_jog) {
+          row.value.textContent = joint.goal == null ? '—' : `목표 ${format(joint.goal)}°`;
+          const target = joint.goal ?? joint.home;
+          row.slider.value = joint.high > joint.low ? (target - joint.low) / (joint.high - joint.low) * 1000 : 0;
+          row.slider.setAttribute('aria-valuetext', `${format(target)}도`);
+        }
+      }
+      controls();
+    }
+
+    async function refresh() {
+      try {
+        const response = await fetch('/api/state', {cache: 'no-store', signal: AbortSignal.timeout(1000)});
+        if (!response.ok) throw new Error('상태 요청 실패');
+        const next = await response.json();
+        if (Array.isArray(next.joints)) update(next);
+      } catch {
+        state = null;
+        message.textContent = 'UI 서버 연결이 끊겼습니다.';
+        for (const id of ['#realConnection', '#simConnection', '#output']) showConnection(id, null);
+        showCurrent(null, null);
+        for (const {line} of rows.values()) {
+          for (const field of [...measurements, 'torque', 'delta']) {
+            const cell = line.querySelector(`.${field}`);
+            cell.textContent = '—';
+            cell.classList.remove('ok', 'warn');
+          }
+        }
+        controls();
+      } finally {
+        setTimeout(refresh, 150);
+      }
+    }
+
+    home.addEventListener('click', () => send('/api/home'));
+    refresh();
+  </script>
+</body>
+</html>
