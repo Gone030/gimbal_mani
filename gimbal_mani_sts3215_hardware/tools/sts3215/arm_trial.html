@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARM 실기체 단발 시험</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px/1.5 system-ui, sans-serif;
+      color: #e7edf0;
+      background: #11161a;
+      --panel: #192125;
+      --border: #344044;
+      --muted: #a9b7bb;
+      --accent: #83e3c0;
+      --warn: #ffc38f;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(1080px, calc(100% - 32px)); margin: 42px auto; }
+    header, .actions, .power, .target { display: flex; align-items: center; gap: 12px; }
+    header { justify-content: space-between; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.5rem); letter-spacing: -.035em; }
+    .actions { flex-wrap: wrap; }
+    .summary { display: flex; justify-content: space-between; align-items: center; gap: 18px;
+      margin: 20px 0; padding: 14px 18px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; flex-wrap: wrap; }
+    .summary p { margin: 6px 0; }
+    .muted, small { color: var(--muted); }
+    .accent { color: var(--accent); }
+    .warning { color: var(--warn); }
+    .power small { display: block; }
+    #current {
+      --fill: 0%;
+      --ring: var(--accent);
+      width: 66px; height: 66px; display: grid; place-items: center; border-radius: 50%;
+      font-weight: 700; font-variant-numeric: tabular-nums;
+      background: radial-gradient(closest-side, var(--panel) 85%, transparent 87%),
+        conic-gradient(var(--ring) var(--fill), var(--border) 0);
+    }
+    #current.warning { --ring: var(--warn); }
+    button, input { font: inherit; }
+    button { padding: 8px 14px; min-height: 42px; border: 1px solid var(--border); border-radius: 7px;
+      color: inherit; background: var(--panel); cursor: pointer; }
+    button:disabled { opacity: .48; cursor: default; }
+    #start { color: #0d211a; background: var(--accent); border-color: transparent; font-weight: 700; }
+    #finish { color: var(--warn); border-color: #9b6748; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; min-width: 740px; border-collapse: collapse; background: var(--panel); }
+    th, td { padding: 13px 14px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    thead { color: var(--muted); font-size: .86rem; }
+    th:first-child { text-align: left; }
+    tbody th small { display: block; font-weight: 400; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    td { font-variant-numeric: tabular-nums; }
+    .target { justify-content: flex-end; }
+    .target-value { min-width: 19ch; }
+    input[type=range] { width: clamp(140px, 23vw, 250px); accent-color: var(--accent); }
+    @media (max-width: 600px) { main { margin: 24px auto; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>ARM 실기체 단발 시험</h1>
+      <div class="actions">
+        <button id="connect" type="button">보드 연결</button>
+        <button id="start" type="button" disabled>시험 시작 · 토크 ON</button>
+        <button id="finish" type="button" disabled>시험 종료 · 토크 OFF</button>
+      </div>
+    </header>
+    <section class="summary" aria-label="시험 상태">
+      <div>
+        <p id="connection" class="muted">연결 대기</p>
+        <p id="status" role="status">보드를 연결하세요.</p>
+        <p id="error" class="warning" role="alert" hidden></p>
+        <label><input id="supported" type="checkbox"> 팔을 받쳤고 시험 경로에 간섭이 없습니다.</label>
+      </div>
+      <div class="power">
+        <output id="current" aria-labelledby="current-label" aria-live="off">—</output>
+        <div>
+          <div id="current-label">서보 전류 합계 (추정, mA)</div>
+          <small id="current-limit">보드 한도 5,000 mA</small>
+        </div>
+      </div>
+    </section>
+    <div class="table-wrap">
+      <table aria-label="6축 실기체 상태와 목표 위치">
+        <thead><tr>
+          <th scope="col">관절</th><th scope="col">토크</th><th scope="col">현재 각도</th>
+          <th scope="col">속도</th><th scope="col">목표 슬라이더</th>
+        </tr></thead>
+        <tbody id="joints"></tbody>
+      </table>
+    </div>
+    <p class="muted">슬라이더를 놓으면 선택한 축에 최종 목표를 한 번 보냅니다. 시험 종료 시 자세를 지탱할 수 있도록 팔을 받쳐 주세요.</p>
+  </main>
+  <template id="joint-row">
+    <tr>
+      <th scope="row"><span class="name"></span><small class="settings"></small></th>
+      <td class="torque">—</td><td class="angle">—</td><td class="speed">—</td>
+      <td><div class="target"><output class="target-value">—</output>
+        <input type="range" min="0" step="1" disabled></div></td>
+    </tr>
+  </template>
+  <script>
+    const connect = document.querySelector('#connect');
+    const start = document.querySelector('#start');
+    const finish = document.querySelector('#finish');
+    const supported = document.querySelector('#supported');
+    const connection = document.querySelector('#connection');
+    const status = document.querySelector('#status');
+    const error = document.querySelector('#error');
+    const current = document.querySelector('#current');
+    const currentLimit = document.querySelector('#current-limit');
+    const joints = document.querySelector('#joints');
+    const template = document.querySelector('#joint-row');
+    const integerFormat = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 0});
+    const rows = new Map();
+    let state = null;
+    let sending = false;
+    let revision = 0;
+
+    async function request(action, body = {}) {
+      const response = await fetch('/api/' + action, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Servo-Token': '__TOKEN__'},
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(3000),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      return result;
+    }
+
+    function controls() {
+      connect.disabled = sending || Boolean(state?.connected);
+      start.disabled = sending || !state?.connected || state.armed || !supported.checked;
+      finish.disabled = sending || !state?.connected;
+      for (const row of rows.values()) {
+        row.slider.disabled = sending || !state?.armed;
+        if (row.slider.disabled) row.editing = false;
+      }
+    }
+
+    function targetLabel(row) {
+      const value = Number(row.slider.value);
+      const joint = row.joint;
+      const tick = (joint.min_tick + value) % 4096;
+      const angle = joint.min_angle + joint.direction * value * 360 / 4096;
+      const text = `${angle.toFixed(2)}° · ${tick}틱`;
+      row.target.textContent = text;
+      row.slider.setAttribute('aria-valuetext', text);
+      return tick;
+    }
+
+    function createRow(joint) {
+      const line = template.content.firstElementChild.cloneNode(true);
+      const slider = line.querySelector('input');
+      const row = {joint, slider, editing: false, target: line.querySelector('.target-value'),
+        torque: line.querySelector('.torque'), angle: line.querySelector('.angle'),
+        speed: line.querySelector('.speed')};
+      line.querySelector('.name').textContent = joint.name.replaceAll('_', ' ');
+      line.querySelector('.settings').textContent =
+        `ID ${joint.id} · 설정 ${joint.speed_setting}/${joint.acceleration_setting}`;
+      slider.max = joint.span;
+      slider.setAttribute('aria-label', `${joint.name} 목표 각도`);
+      slider.addEventListener('input', () => {
+        row.editing = true;
+        targetLabel(row);
+      });
+      slider.addEventListener('change', () => {
+        row.editing = false;
+        send('move', {id: joint.id, tick: targetLabel(row)});
+      });
+      slider.addEventListener('pointercancel', () => { row.editing = false; });
+      rows.set(joint.id, row);
+      joints.append(line);
+      return row;
+    }
+
+    function render(next) {
+      state = next;
+      connection.textContent = next.connected ? `연결됨 · ${next.port}` : '연결 대기';
+      status.textContent = next.message;
+      const value = next.total_current_ma;
+      const limit = next.board_current_limit_ma;
+      const fill = value == null ? 0 : Math.min(100, 100 * value / limit);
+      current.textContent = value == null ? '—' : integerFormat.format(value);
+      current.style.setProperty('--fill', `${fill}%`);
+      current.classList.toggle('warning', fill >= 100);
+      currentLimit.textContent = `보드 한도 ${integerFormat.format(limit)} mA`;
+      for (const joint of next.joints) {
+        const row = rows.get(joint.id) ?? createRow(joint);
+        row.joint = joint;
+        row.torque.textContent = joint.torque === 1 ? 'ON' : joint.torque === 0 ? 'OFF' : '—';
+        row.torque.classList.toggle('accent', joint.torque === 1);
+        row.angle.textContent = joint.angle == null
+          ? (joint.tick == null ? '—' : `${joint.tick}틱 · 범위 밖`)
+          : `${joint.angle.toFixed(2)}° · ${joint.tick}틱`;
+        row.speed.textContent = joint.speed == null ? '—' : `${joint.speed.toFixed(2)}°/s`;
+        if (!row.editing) {
+          const tick = joint.goal ?? joint.tick;
+          const offset = (tick - joint.min_tick + 4096) % 4096;
+          if (tick == null || offset > joint.span) row.target.textContent = '—';
+          else {
+            row.slider.value = offset;
+            targetLabel(row);
+          }
+        }
+      }
+      controls();
+    }
+
+    function showError(failure) {
+      const previous = state;
+      if (previous) {
+        render({...previous, connected: false, armed: false, total_current_ma: null,
+          joints: previous.joints.map(joint => ({...joint, torque: null, angle: null,
+            speed: null, tick: null, goal: null}))});
+      }
+      error.textContent = failure.message;
+      error.hidden = false;
+      controls();
+    }
+
+    async function send(action, body) {
+      if (sending) return;
+      sending = true;
+      revision++;
+      controls();
+      try {
+        render(await request(action, body));
+        error.hidden = true;
+      } catch (failure) {
+        showError(failure);
+      } finally {
+        sending = false;
+        controls();
+      }
+    }
+
+    async function refresh() {
+      const version = revision;
+      try {
+        if (!sending) {
+          const next = await request('status');
+          if (version === revision) render(next);
+        }
+      } catch (failure) {
+        if (version === revision) showError(failure);
+      } finally {
+        setTimeout(refresh, 120);
+      }
+    }
+
+    supported.addEventListener('change', controls);
+    connect.addEventListener('click', () => send('connect'));
+    start.addEventListener('click', () => send('arm', {supported: supported.checked}));
+    finish.addEventListener('click', () => send('finish'));
+    refresh();
+  </script>
+</body>
+</html>

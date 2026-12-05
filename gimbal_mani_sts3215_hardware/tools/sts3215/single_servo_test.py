@@ -261,6 +261,49 @@ def run_read(args: argparse.Namespace) -> int:
     return 0
 
 
+def read_tick_lines(bus: STS3215Bus, ids: Iterable[int]) -> tuple[list[str], bool]:
+    lines = []
+    failed = False
+    for sid in ids:
+        try:
+            tick = bus.read_u16(sid, ADDR_PRESENT_POSITION)
+            if not MIN_POSITION_TICK <= tick <= MAX_POSITION_TICK:
+                raise ServoError(f"원시 위치 {tick}이 0..4095 범위 밖임")
+            position = f"{tick:4d} tick"
+        except (ServoError, serial.SerialException) as exc:
+            position = f"위치 읽기 실패 ({exc})"
+            failed = True
+        try:
+            torque = bus.read_u8(sid, ADDR_TORQUE_ENABLE)
+            if torque not in (0, 1):
+                raise ServoError(f"토크 상태 값 {torque}이 유효하지 않음")
+            torque_status = "ON" if torque else "OFF"
+        except (ServoError, serial.SerialException) as exc:
+            torque_status = f"확인 실패 ({exc})"
+            failed = True
+        lines.append(f"ID {sid:3d}  {position}  토크 {torque_status}")
+    return lines, failed
+
+
+def run_read_ticks(args: argparse.Namespace) -> int:
+    if len(set(args.ids)) != len(args.ids) or any(not 0 <= sid <= 253 for sid in args.ids):
+        raise ValueError("서보 ID는 중복 없이 0..253이어야 한다")
+    live_terminal = args.watch and sys.stdout.isatty()
+    with STS3215Bus(args.port, args.baudrate, args.timeout) as bus:
+        while True:
+            start = time.monotonic()
+            lines, failed = read_tick_lines(bus, args.ids)
+            if not args.watch:
+                print("\n".join(lines))
+                return 1 if failed else 0
+            frame = "\n".join(["현재 위치 및 토크 상태 (Ctrl+C로 종료)", *lines])
+            if live_terminal:
+                # 같은 화면에서 값을 갱신하고 이전 오류 메시지의 잔여 문자를 지운다.
+                frame = "\x1b[H" + "\x1b[K\n".join(frame.splitlines()) + "\x1b[K\x1b[J"
+            print(frame, end="\n" if live_terminal else "\n\n", flush=True)
+            time.sleep(max(0.0, 0.2 - (time.monotonic() - start)))
+
+
 def run_torque(args: argparse.Namespace) -> int:
     require_write_confirmation(args)
     with STS3215Bus(args.port, args.baudrate, args.timeout) as bus:
@@ -341,9 +384,10 @@ def run_move_absolute(args: argparse.Namespace) -> int:
     return 0
 
 
-def add_bus_arguments(parser: argparse.ArgumentParser) -> None:
+def add_bus_arguments(parser: argparse.ArgumentParser, *, single_id: bool = True) -> None:
     parser.add_argument("--port", required=True, help="URT-1 serial port, e.g. /dev/ttyUSB0")
-    parser.add_argument("--id", dest="servo_id", type=int, required=True, help="single servo ID")
+    if single_id:
+        parser.add_argument("--id", dest="servo_id", type=int, required=True, help="single servo ID")
     parser.add_argument("--baudrate", type=int, default=1_000_000)
     parser.add_argument("--timeout", type=float, default=0.25)
 
@@ -358,6 +402,14 @@ def build_parser() -> argparse.ArgumentParser:
     read_parser = subparsers.add_parser("read", help="read one servo status (read-only)")
     add_bus_arguments(read_parser)
     read_parser.set_defaults(handler=run_read)
+
+    ticks_parser = subparsers.add_parser("read-ticks", help="ID별 원시 위치 tick과 토크 상태 읽기")
+    add_bus_arguments(ticks_parser, single_id=False)
+    ticks_parser.add_argument(
+        "--ids", nargs="+", type=int, default=list(range(1, 7)), help="조회할 ID 목록 (기본 1~6)"
+    )
+    ticks_parser.add_argument("--watch", action="store_true", help="현재 tick을 약 0.2초 간격으로 갱신")
+    ticks_parser.set_defaults(handler=run_read_ticks)
 
     torque_parser = subparsers.add_parser("torque", help="enable or disable servo torque")
     add_bus_arguments(torque_parser)
