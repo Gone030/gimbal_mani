@@ -1,4 +1,6 @@
+#include <control_msgs/action/follow_joint_trajectory.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -9,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -32,6 +35,10 @@ public:
             "joint_state_output_topic", "/real/joint_states");
         enable_service_ = declare_parameter<std::string>(
             "enable_service", "/real/arm/set_enabled");
+        const auto action_input = declare_parameter<std::string>(
+            "action_input", "/real/arm/follow_joint_trajectory");
+        const auto controller_action = declare_parameter<std::string>(
+            "controller_action", "/real/arm_controller/follow_joint_trajectory");
         expected_joints_ = declare_parameter<std::vector<std::string>>(
             "expected_joints", std::vector<std::string>{});
         hold_minimums_ = declare_parameter<std::vector<double>>("hold_min_positions", std::vector<double>{});
@@ -57,6 +64,22 @@ public:
             joint_state_output_topic_, rclcpp::SensorDataQoS());
         output_enabled_publisher_ = create_publisher<std_msgs::msg::Bool>(
             "/real/arm/output_enabled", rclcpp::QoS(1).reliable().transient_local());
+        controller_action_ = rclcpp_action::create_client<TrajectoryAction>(this, controller_action);
+        trajectory_action_ = rclcpp_action::create_server<TrajectoryAction>(
+            this, action_input,
+            [this](const rclcpp_action::GoalUUID &, const std::shared_ptr<const TrajectoryAction::Goal> &goal) {
+                if (action_relay_ || !output_allowed() || !controller_action_->action_server_is_ready() ||
+                    !action_command_valid(goal->trajectory))
+                {
+                    return rclcpp_action::GoalResponse::REJECT;
+                }
+                return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+            },
+            [this](const std::shared_ptr<ServerGoal> &goal) {
+                return action_relay_ && action_relay_->upstream == goal ?
+                    rclcpp_action::CancelResponse::ACCEPT : rclcpp_action::CancelResponse::REJECT;
+            },
+            [this](const std::shared_ptr<ServerGoal> &goal) { forward_action(goal); });
 
         command_subscription_ = create_subscription<trajectory_msgs::msg::JointTrajectory>(
             command_input_topic_, 10,
@@ -103,6 +126,23 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+    using TrajectoryAction = control_msgs::action::FollowJointTrajectory;
+    using ServerGoal = rclcpp_action::ServerGoalHandle<TrajectoryAction>;
+    using ControllerGoal = rclcpp_action::ClientGoalHandle<TrajectoryAction>;
+
+    struct ActionRelay
+    {
+        std::shared_ptr<ServerGoal> upstream;
+        ControllerGoal::SharedPtr downstream;
+        Clock::time_point accepted_at;
+        Clock::time_point stop_at{};
+        std::string stop_reason;
+    };
+
+    bool output_allowed() const
+    {
+        return enabled_ && heartbeat_fresh() && ready_fresh() && state_fresh();
+    }
 
     bool ready_fresh() const
     {
@@ -135,9 +175,161 @@ private:
         return true;
     }
 
+    bool action_command_valid(const trajectory_msgs::msg::JointTrajectory &message) const
+    {
+        if (!command_valid(message) || message.points.size() > 2)
+        {
+            return false;
+        }
+        const auto &point = message.points.back();
+        if (!point.velocities.empty() || !point.accelerations.empty() || !point.effort.empty() ||
+            point.time_from_start.sec < 0 || point.time_from_start.nanosec >= 1000000000 ||
+            (point.time_from_start.sec == 0 && point.time_from_start.nanosec == 0))
+        {
+            return false;
+        }
+        if (message.points.size() == 2)
+        {
+            // 시작과 끝 위치가 같을 때만 즉시 목표 적용을 허용한다.
+            const auto &start = message.points.front();
+            if (start.positions != point.positions || !start.velocities.empty() ||
+                !start.accelerations.empty() || !start.effort.empty() ||
+                start.time_from_start.sec != 0 || start.time_from_start.nanosec != 0)
+            {
+                return false;
+            }
+        }
+        // 정지 목표의 미세한 안쪽 여유 때문에 원래 범위의 끝을 거부하지 않는다.
+        constexpr double epsilon_rad = 1e-8;
+        for (std::size_t i = 0; i < expected_joints_.size(); ++i)
+        {
+            if (point.positions[i] < hold_minimums_[i] - epsilon_rad ||
+                point.positions[i] > hold_maximums_[i] + epsilon_rad)
+            {
+                RCLCPP_WARN(get_logger(), "실기체 액션 목표의 %s 관절이 명령 범위 밖입니다.", expected_joints_[i].c_str());
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void forward_action(const std::shared_ptr<ServerGoal> &goal)
+    {
+        if (action_relay_ || !output_allowed())
+        {
+            auto result = std::make_shared<TrajectoryAction::Result>();
+            result->error_code = TrajectoryAction::Result::INVALID_GOAL;
+            result->error_string = "실기체 액션의 출력 조건이 해제됐습니다.";
+            goal->abort(result);
+            return;
+        }
+        auto relay = std::make_shared<ActionRelay>();
+        relay->upstream = goal;
+        relay->accepted_at = Clock::now();
+        action_relay_ = relay;
+        has_last_command_ = false;
+
+        // 관절 제어기의 기존 도달 오차와 유예 시간을 사용한다.
+        TrajectoryAction::Goal downstream;
+        downstream.trajectory = goal->get_goal()->trajectory;
+        downstream.trajectory.header.stamp.sec = 0;
+        downstream.trajectory.header.stamp.nanosec = 0;
+        rclcpp_action::Client<TrajectoryAction>::SendGoalOptions options;
+        options.goal_response_callback = [this, relay](const ControllerGoal::SharedPtr &handle) {
+            if (!handle)
+            {
+                finish_action(relay, rclcpp_action::ResultCode::ABORTED, nullptr, "실기체 관절 제어기가 목표를 거부했습니다.");
+                return;
+            }
+            relay->downstream = handle;
+            if (!relay->stop_reason.empty())
+            {
+                cancel_controller_goal(relay);
+                if (ready_fresh() && state_fresh())
+                {
+                    publish_hold();
+                }
+            }
+        };
+        options.result_callback = [this, relay](const ControllerGoal::WrappedResult &result) {
+            finish_action(relay, result.code, result.result, "실기체 관절 제어기 결과를 받지 못했습니다.");
+        };
+        try
+        {
+            controller_action_->async_send_goal(downstream, options);
+        }
+        catch (const std::exception &error)
+        {
+            finish_action(relay, rclcpp_action::ResultCode::ABORTED, nullptr, error.what());
+        }
+    }
+
+    void respond_action(const std::shared_ptr<ActionRelay> &relay, rclcpp_action::ResultCode code,
+        const std::shared_ptr<TrajectoryAction::Result> &controller_result, const std::string &message)
+    {
+        if (!relay->upstream->is_active())
+        {
+            return;
+        }
+        auto result = controller_result ? std::make_shared<TrajectoryAction::Result>(*controller_result) :
+            std::make_shared<TrajectoryAction::Result>();
+        if (!relay->stop_reason.empty() || !controller_result)
+        {
+            result->error_code = TrajectoryAction::Result::INVALID_GOAL;
+            result->error_string = relay->stop_reason.empty() ? message : relay->stop_reason;
+        }
+        if (relay->upstream->is_canceling())
+        {
+            relay->upstream->canceled(result);
+        }
+        else if (code == rclcpp_action::ResultCode::SUCCEEDED &&
+            result->error_code == TrajectoryAction::Result::SUCCESSFUL)
+        {
+            relay->upstream->succeed(result);
+        }
+        else
+        {
+            relay->upstream->abort(result);
+        }
+    }
+
+    void finish_action(const std::shared_ptr<ActionRelay> &relay, rclcpp_action::ResultCode code,
+        const std::shared_ptr<TrajectoryAction::Result> &controller_result, const std::string &message)
+    {
+        respond_action(relay, code, controller_result, message);
+        action_relay_.reset();
+    }
+
+    void cancel_controller_goal(const std::shared_ptr<ActionRelay> &relay)
+    {
+        if (!relay->downstream)
+        {
+            return;
+        }
+        try
+        {
+            controller_action_->async_cancel_goal(relay->downstream);
+        }
+        catch (const std::exception &error)
+        {
+            RCLCPP_WARN(get_logger(), "실기체 관절 제어기 액션 취소 요청 실패: %s", error.what());
+        }
+    }
+
+    void stop_action(const std::string &reason)
+    {
+        if (!action_relay_ || !action_relay_->stop_reason.empty())
+        {
+            return;
+        }
+        action_relay_->stop_reason = reason;
+        action_relay_->stop_at = Clock::now();
+        cancel_controller_goal(action_relay_);
+    }
+
     void on_command(const trajectory_msgs::msg::JointTrajectory::SharedPtr message)
     {
-        if (!enabled_ || !heartbeat_fresh() || !ready_fresh() || !state_fresh())
+        if (action_relay_ || !output_allowed())
         {
             RCLCPP_WARN_THROTTLE(
                 get_logger(), *get_clock(), 2000,
@@ -216,6 +408,7 @@ private:
     {
         if (!request->data)
         {
+            stop_action("실기체 명령 출력이 비활성화됐습니다.");
             publish_hold();
             enabled_ = false;
             response->success = true;
@@ -242,15 +435,37 @@ private:
     {
         if (!ready_fresh() || !state_fresh())
         {
+            stop_action("실기체 상태 수신이 끊겼습니다.");
             enabled_ = false;
             has_joint_state_ = false;
         }
         else if (enabled_ && !heartbeat_fresh() && !timeout_hold_sent_)
         {
+            stop_action("PC heartbeat 시간이 초과됐습니다.");
             RCLCPP_ERROR(get_logger(), "PC heartbeat 시간 초과: 안전 범위 내 정지 목표를 적용함");
             publish_hold();
             timeout_hold_sent_ = true;
             enabled_ = false;
+        }
+        if (action_relay_)
+        {
+            if (action_relay_->upstream->is_canceling() && action_relay_->stop_reason.empty())
+            {
+                stop_action("실기체 궤적이 취소됐습니다.");
+                publish_hold();
+            }
+            else if (!action_relay_->downstream && action_relay_->stop_reason.empty() &&
+                Clock::now() - action_relay_->accepted_at >= std::chrono::seconds(2))
+            {
+                stop_action("실기체 관절 제어기의 목표 수락 응답이 없습니다.");
+                publish_hold();
+                enabled_ = false;
+            }
+            if (!action_relay_->stop_reason.empty() && Clock::now() - action_relay_->stop_at >= std::chrono::seconds(1))
+            {
+                // 하위 목표의 종료가 확인될 때까지 새 목표를 막고 상위 요청에는 실패를 알린다.
+                respond_action(action_relay_, rclcpp_action::ResultCode::ABORTED, nullptr, action_relay_->stop_reason);
+            }
         }
         std_msgs::msg::Bool status;
         status.data = enabled_;
@@ -320,6 +535,9 @@ private:
     rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr home_subscription_;
     rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_state_subscription_;
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr enable_server_;
+    rclcpp_action::Client<TrajectoryAction>::SharedPtr controller_action_;
+    rclcpp_action::Server<TrajectoryAction>::SharedPtr trajectory_action_;
+    std::shared_ptr<ActionRelay> action_relay_;
     rclcpp::TimerBase::SharedPtr watchdog_timer_;
 };
 

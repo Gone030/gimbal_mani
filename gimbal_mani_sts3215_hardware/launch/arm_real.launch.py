@@ -22,7 +22,7 @@ ARM_JOINTS = [
 ]
 
 
-def hold_joint_limits(config, *, inset=True):
+def hold_joint_limits(config, *, inset=True, feedback=False):
     minimums, maximums = [], []
     for name in ARM_JOINTS:
         c = config['joints'][name]
@@ -31,6 +31,14 @@ def hold_joint_limits(config, *, inset=True):
             raise ValueError(f'{name}: 정지 목표 tick 범위 오류')
         if c['direction'] not in (-1, 1) or not math.isfinite(c['ros_home']):
             raise ValueError(f'{name}: 정지 목표 방향 또는 HOME 오류')
+        if feedback:
+            feedback_low = c.get('feedback_min_tick', low)
+            feedback_high = c.get('feedback_max_tick', high)
+            if (type(feedback_low) is not int or type(feedback_high) is not int or
+                    not 0 <= feedback_low <= low or not high <= feedback_high <= 4095 or
+                    (low > high and (feedback_low, feedback_high) != (low, high))):
+                raise ValueError(f'{name}: 측정 tick 범위 오류')
+            low, high = feedback_low, feedback_high
         if low > high:
             high += 4096
             if home < low:
@@ -75,6 +83,7 @@ def launch_startup_home(context, servo_config, confirm_wrap_path):
         config = yaml.safe_load(stream)
     joints = [config['joints'][name] for name in ARM_JOINTS]
     limits = hold_joint_limits(config, inset=False)
+    feedback_limits = hold_joint_limits(config, inset=False, feedback=True)
     tick_radians = 2.0 * math.pi / 4096.0
     wrapped = [joint['min_tick'] > joint['max_tick'] for joint in joints]
     wrap_boundaries = []
@@ -87,16 +96,22 @@ def launch_startup_home(context, servo_config, confirm_wrap_path):
     tolerance_ticks = [joint.get('position_tolerance_tick', 10) for joint in joints]
     if any(type(tick) is not int or not 1 <= tick <= 60 for tick in tolerance_ticks):
         raise ValueError('HOME 허용오차는 1~60틱이어야 함')
+    motion_speeds = [joint.get('motion_speed', 80) for joint in joints]
+    if any(type(speed) is not int or not 1 <= speed <= 3400 for speed in motion_speeds):
+        raise ValueError('HOME의 관절별 서보 속도는 1~3400 정수여야 함')
     return [Node(
         package='gimbal_mani_sts3215_hardware',
         executable='startup_home',
         output='screen',
         parameters=[{
             'joint_names': ARM_JOINTS,
+            'motion_speeds': motion_speeds,
             'home_positions': [float(joint['ros_home']) for joint in joints],
             'position_tolerances': [tick * tick_radians for tick in tolerance_ticks],
             'min_positions': limits['hold_min_positions'],
             'max_positions': limits['hold_max_positions'],
+            'feedback_min_positions': feedback_limits['hold_min_positions'],
+            'feedback_max_positions': feedback_limits['hold_max_positions'],
             'wrapped_joints': wrapped,
             'wrap_boundaries': wrap_boundaries,
             'confirm_wrap_path': confirm_wrap_path.perform(context) == 'true',

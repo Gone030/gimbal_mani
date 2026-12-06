@@ -6,9 +6,11 @@ if(NOT CMAKE_CXX_STANDARD)
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(control_msgs REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -28,7 +30,7 @@ ament_target_dependencies(${PROJECT_NAME}
 
 add_executable(real_command_gateway src/real_command_gateway.cpp)
 ament_target_dependencies(real_command_gateway
-  rclcpp sensor_msgs std_msgs std_srvs trajectory_msgs)
+  control_msgs rclcpp rclcpp_action sensor_msgs std_msgs std_srvs trajectory_msgs)
 
 pluginlib_export_plugin_description_file(
   hardware_interface
