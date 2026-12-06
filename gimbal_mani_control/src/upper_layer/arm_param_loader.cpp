@@ -1,11 +1,21 @@
 #include "gimbal_mani/arm_upper/arm_param_loader.hpp"
 
+#include <rcl_interfaces/msg/parameter_descriptor.hpp>
+
 namespace gimbal_mani::arm_upper
 {
 
 ArmParamValues ArmParamLoader::declareAndLoad(rclcpp::Node &node)
 {
     ArmParamValues values;
+
+    // TF와 IK가 동일한 파지점을 계속 사용하도록 기동할 때 함께 설정한다.
+    rcl_interfaces::msg::ParameterDescriptor grasp_frame_parameter;
+    grasp_frame_parameter.read_only = true;
+    values.end_effector_frame = node.declare_parameter<std::string>(
+        "end_effector_frame", values.end_effector_frame, grasp_frame_parameter);
+    values.wrist_to_grasp_local_z_m = node.declare_parameter<double>(
+        "wrist_to_grasp_local_z_m", values.wrist_to_grasp_local_z_m, grasp_frame_parameter);
 
     values.pre_grasp_distance_m =
         node.declare_parameter<double>("pre_grasp_distance_m", values.pre_grasp_distance_m);

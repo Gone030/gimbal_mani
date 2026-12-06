@@ -112,7 +112,7 @@ std::optional<IkResult> ArmKinematics::solveGoalFromPoint(const IkRequest &reque
     const bool ok_up = ik_2link_2d(rho, z2, params_.L1, params_.L2, +1, th1_up, th2_up);
     const bool ok_dn = ik_2link_2d(rho, z2, params_.L1, params_.L2, -1, th1_dn, th2_dn);
 
-    if (!ok_up && !ok_dn)
+    if (!ok_up && !ok_dn && !request.prefer_commanded_seed)
     {
         if (clock_)
         {
@@ -216,7 +216,7 @@ std::optional<IkResult> ArmKinematics::solveGoalFromPoint(const IkRequest &reque
         }
 
         if (!refineGraspCandidate(
-                request.target_point, request.target_axis, candidate,
+                request.target_point, request.target_axis, request.position_tolerance_m, candidate,
                 debug.position_error, debug.axis_error,
                 debug.yaw_error, debug.pitch_error, debug.iterations,
                 last_limit_rejection))
@@ -266,17 +266,22 @@ std::optional<IkResult> ArmKinematics::solveGoalFromPoint(const IkRequest &reque
         return seed;
     };
 
-    const auto up_seed = seed_from_analytic(shoulder_pitch_up, elbow_up);
-    try_candidate("up", ok_up, up_seed);
-    try_candidate(
-        "dn", ok_dn, seed_from_analytic(shoulder_pitch_dn, elbow_dn));
-
-    auto current_seed = request.measured_joints;
-    if (current_seed.size() == params_.joint_names.size())
+    if (request.prefer_commanded_seed)
     {
-        snapSeedToJointLimits(current_seed);
-        current_seed[4] = 0.0;
-        try_candidate("current", true, current_seed);
+        try_candidate("commanded", true, request.current_goal);
+    }
+    if (!has_valid_candidate)
+    {
+        try_candidate("up", ok_up, seed_from_analytic(shoulder_pitch_up, elbow_up));
+        try_candidate("dn", ok_dn, seed_from_analytic(shoulder_pitch_dn, elbow_dn));
+
+        auto current_seed = request.measured_joints;
+        if (current_seed.size() == params_.joint_names.size())
+        {
+            snapSeedToJointLimits(current_seed);
+            current_seed[4] = 0.0;
+            try_candidate("current", true, current_seed);
+        }
     }
 
     logIkCandidates(candidate_debug, selected_candidate, request.phase_name);
@@ -395,7 +400,7 @@ GraspFkResult ArmKinematics::forwardGripperPoint(const std::vector<double> &q) c
 
     tf *= joint_origin(0.0, -0.0601, 0.0, 0.0, 0.0, 0.0);
     tf *= axis_rotation(tf2::Vector3(0.0, 1.0, 0.0), 0.0);
-    tf *= joint_origin(-0.010, -0.055, -0.030, 0.0, 0.0, 0.0);
+    tf *= joint_origin(-0.010, -0.055, params_.wrist_to_grasp_local_z_m, 0.0, 0.0, 0.0);
 
     const tf2::Vector3 position = tf.getOrigin();
     const tf2::Vector3 approach = tf.getBasis() * tf2::Vector3(0.0, -1.0, 0.0);
@@ -505,6 +510,7 @@ const char *ArmKinematics::jointDisplayUnit(size_t index)
 bool ArmKinematics::refineGraspCandidate(
     const TargetPoint &target_position,
     const TargetVector &target_axis,
+    double position_tolerance_m,
     std::vector<double> &candidate,
     double &position_error,
     double &axis_error,
@@ -516,6 +522,12 @@ bool ArmKinematics::refineGraspCandidate(
     constexpr size_t error_dim = 6;
     constexpr size_t joint_dim = 4;
     const double axis_weight = params_.numerical_ik_axis_weight_m;
+    const double position_tol = position_tolerance_m > 0.0
+        ? std::min(params_.numerical_ik_position_tol_m, position_tolerance_m)
+        : params_.numerical_ik_position_tol_m;
+    const double accept_position_tol = position_tolerance_m > 0.0
+        ? std::min(params_.numerical_ik_accept_position_m, position_tolerance_m)
+        : params_.numerical_ik_accept_position_m;
 
     auto error_vector = [&](const std::vector<double> &q)
     {
@@ -538,7 +550,7 @@ bool ArmKinematics::refineGraspCandidate(
         axis_error = vectorAngle(fk.approach_axis, target_axis);
         yaw_error = vectorYawError(fk.approach_axis, target_axis);
         pitch_error = vectorPitchError(fk.approach_axis, target_axis);
-        if (position_error <= params_.numerical_ik_position_tol_m &&
+        if (position_error <= position_tol &&
             axis_error <= params_.numerical_ik_axis_tol_rad)
         {
             const auto limit = checkJointLimits(candidate);
@@ -638,7 +650,7 @@ bool ArmKinematics::refineGraspCandidate(
     const auto limit = checkJointLimits(candidate);
     last_limit_rejection = limit.rejection;
     return limit.ok &&
-           position_error <= params_.numerical_ik_accept_position_m &&
+           position_error <= accept_position_tol &&
            axis_error <= params_.numerical_ik_accept_axis_rad;
 }
 

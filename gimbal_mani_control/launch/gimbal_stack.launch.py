@@ -1,9 +1,8 @@
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
-from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from ament_index_python.packages import get_package_share_directory
-import os
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -14,7 +13,8 @@ def generate_launch_description():
         executable="gimbal_upper_layer_main",
         name="gimbal_upper_layer_main",
         output="screen",
-        parameters=[{"use_sim_time": True}],
+        parameters=[{"use_sim_time": True,
+                     "demo_controls": ParameterValue(LaunchConfiguration("demo_controls"), value_type=bool)}],
     )
 
     # 하위 계층에서 짐벌 trajectory를 컨트롤러로 전달한다.
@@ -31,6 +31,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument("demo_controls", default_value="false", choices=["true", "false"]),
         gimbal_upper,
         jt_bridge_gimbal,
     ])

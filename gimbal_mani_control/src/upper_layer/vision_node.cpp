@@ -1,5 +1,9 @@
 #include <rclcpp/rclcpp.hpp>
 
+#include <cmath>
+#include <iomanip>
+#include <optional>
+#include <sstream>
 #include <vector>
 
 #include <cv_bridge/cv_bridge.h>
@@ -10,6 +14,7 @@
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 
 #include <opencv2/opencv.hpp>
+#include "gimbal_mani_interfaces/msg/arm_auto_debug.hpp"
 #include "gimbal_mani_interfaces/msg/target_bearing_range.hpp"
 
 class VisionNode : public rclcpp::Node
@@ -23,6 +28,7 @@ public:
 
         // 시뮬레이션 영상 토픽을 지정한다.
         sim_image_topic_ = declare_parameter<std::string>("sim_image_topic", "/gimbal/camera/image_raw");
+        const auto tracking_preview = declare_parameter<bool>("tracking_preview", false);
 
         // 실기체 카메라 장치를 지정한다.
         device_ = declare_parameter<std::string>("device", "/dev/video0");
@@ -73,6 +79,18 @@ public:
         // 입력 모드에 맞는 영상 경로를 시작한다.
         if (input_mode_ == "sim")
         {
+            if (tracking_preview)
+            {
+                preview_pub_ = create_publisher<sensor_msgs::msg::Image>(
+                    "/gimbal/camera/tracking_debug", rclcpp::SensorDataQoS());
+                arm_debug_sub_ = create_subscription<gimbal_mani_interfaces::msg::ArmAutoDebug>(
+                    "/arm/auto_debug", rclcpp::SensorDataQoS(),
+                    [this](const gimbal_mani_interfaces::msg::ArmAutoDebug &msg)
+                    {
+                        arm_locked_ = msg.auto_enabled && msg.has_locked_object_point;
+                        arm_status_at_ = now().seconds();
+                    });
+            }
             image_sub_ = create_subscription<sensor_msgs::msg::Image>(
                 sim_image_topic_, rclcpp::SensorDataQoS(),
                 [this](const sensor_msgs::msg::Image &msg)
@@ -104,12 +122,16 @@ private:
             return;
         }
 
+        const cv::Point center(
+            static_cast<int>(msg.width) / 2 + target_center_offset_x_px_,
+            static_cast<int>(msg.height) / 2 + target_center_offset_y_px_);
+        cv::Mat hsv_img, mask;
         if (target_color_ == "NONE")
         {
+            publish_preview(*cv_ptr, center, mask);
             return;
         }
 
-        cv::Mat hsv_img, mask;
         cv::cvtColor(cv_ptr->image, hsv_img, cv::COLOR_BGR2HSV);
 
         if (target_color_ == "BLUE")
@@ -128,20 +150,17 @@ private:
             mask = mask1 | mask2;
         }
 
-        const int center_x =
-            static_cast<int>(msg.width) / 2 + target_center_offset_x_px_;
-        const int center_y =
-            static_cast<int>(msg.height) / 2 + target_center_offset_y_px_;
-
         cv::Moments m = cv::moments(mask);
         if (m.m00 <= 1000)
+        {
+            publish_preview(*cv_ptr, center, mask);
             return;
+        }
 
-        const int cx = static_cast<int>(m.m10 / m.m00);
-        const int cy = static_cast<int>(m.m01 / m.m00);
+        const cv::Point detected(static_cast<int>(m.m10 / m.m00), static_cast<int>(m.m01 / m.m00));
 
-        int error_x = center_x - cx;
-        int error_y = center_y - cy;
+        int error_x = center.x - detected.x;
+        int error_y = center.y - detected.y;
 
         const int deadzone = 15;
         if (std::abs(error_x) < deadzone)
@@ -156,6 +175,47 @@ private:
         const double target_pitch = -(error_y * gain_pitch);
 
         publish_target(target_yaw, target_pitch, tof_range_m_, 0.0);
+        publish_preview(*cv_ptr, center, mask, detected);
+    }
+
+    void publish_preview(cv_bridge::CvImage &preview, const cv::Point &center, const cv::Mat &mask,
+                         std::optional<cv::Point> detected = std::nullopt)
+    {
+        if (!preview_pub_ || preview_pub_->get_subscription_count() == 0)
+            return;
+
+        // 제어에서 사용한 색 영역과 중심을 복사 영상에만 표시한다.
+        const cv::Scalar accent(110, 230, 180);
+        if (detected)
+        {
+            std::vector<std::vector<cv::Point>> contours;
+            cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            cv::drawContours(preview.image, contours, -1, accent, 1, cv::LINE_AA);
+            cv::circle(preview.image, *detected, 5, accent, 2, cv::LINE_AA);
+        }
+        cv::drawMarker(preview.image, center, cv::Scalar(0, 0, 0), cv::MARKER_CROSS, 18, 4, cv::LINE_AA);
+        cv::drawMarker(preview.image, center, cv::Scalar(255, 255, 255), cv::MARKER_CROSS, 18, 1, cv::LINE_AA);
+
+        const auto now_sec = now().seconds();
+        const double arm_age = now_sec - arm_status_at_;
+        const std::string arm = arm_age >= 0.0 && arm_age <= 0.5
+            ? (arm_locked_ ? "LOCKED" : "UNLOCKED") : "--";
+        const std::string tracking = target_color_ == "NONE" ? "MANUAL" : target_color_ +
+            (detected ? " TRACKING" : " SEARCHING");
+        std::ostringstream status;
+        status << tracking << "   |   ARM " << arm << "   |   ToF ";
+        const double tof_delta = (rclcpp::Time(preview.header.stamp) - rclcpp::Time(last_tof_stamp_)).seconds();
+        if (has_tof_stamp_ && std::abs(tof_delta) <= 0.5)
+            status << std::fixed << std::setprecision(2) << tof_range_m_ << " m";
+        else
+            status << "--";
+        const auto text = status.str();
+        const cv::Point text_start(10, 24);
+        cv::putText(preview.image, text, text_start, cv::FONT_HERSHEY_SIMPLEX, 0.5,
+                    cv::Scalar(0, 0, 0), 3, cv::LINE_AA);
+        cv::putText(preview.image, text, text_start, cv::FONT_HERSHEY_SIMPLEX, 0.5,
+                    cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+        preview_pub_->publish(*preview.toImageMsg());
     }
 
     void on_tof_scan(const sensor_msgs::msg::LaserScan &msg)
@@ -239,11 +299,15 @@ private:
     double tof_range_m_ = std::numeric_limits<double>::quiet_NaN();
     builtin_interfaces::msg::Time last_tof_stamp_{};
     bool has_tof_stamp_{false};
+    bool arm_locked_{false};
+    double arm_status_at_{-1.0};
 
 
     // ROS 입출력 객체
     rclcpp::Publisher<gimbal_mani_interfaces::msg::TargetBearingRange>::SharedPtr tbr_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr preview_pub_;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+    rclcpp::Subscription<gimbal_mani_interfaces::msg::ArmAutoDebug>::SharedPtr arm_debug_sub_;
     rclcpp::TimerBase::SharedPtr timer_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr command_sub_;
     rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr tof_sub_;

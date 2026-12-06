@@ -16,14 +16,24 @@ const char *ArmDebug::phaseName(AutoPhase phase)
         return "IDLE";
     case AutoPhase::TARGET_ACQUIRE:
         return "TARGET_ACQUIRE";
+    case AutoPhase::TARGET_LOCKED:
+        return "TARGET_LOCKED";
+    case AutoPhase::ROTATE_PRE_GRASP:
+        return "ROTATE_PRE_GRASP";
     case AutoPhase::TRACK_PRE_GRASP:
         return "TRACK_PRE_GRASP";
     case AutoPhase::PRE_GRASP_HOLD:
         return "PRE_GRASP_HOLD";
     case AutoPhase::GRIPPER_OPEN:
         return "GRIPPER_OPEN";
+    case AutoPhase::LOWER_TO_GRASP_HEIGHT:
+        return "LOWER_TO_GRASP_HEIGHT";
     case AutoPhase::TOF_APPROACH:
         return "TOF_APPROACH";
+    case AutoPhase::TOF_APPROACH_BLOCKED:
+        return "TOF_APPROACH_BLOCKED";
+    case AutoPhase::READY_TO_CLOSE:
+        return "READY_TO_CLOSE";
     case AutoPhase::GRIPPER_CLOSE:
         return "GRIPPER_CLOSE";
     case AutoPhase::LIFT:

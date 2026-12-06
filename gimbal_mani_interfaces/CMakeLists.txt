@@ -10,6 +10,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/TargetBearingRange.msg"
   "msg/GimbalManualCmd.msg"
   "msg/ArmAutoDebug.msg"
+  "msg/ArmPreGraspStage.msg"
   DEPENDENCIES geometry_msgs std_msgs
 )
 

@@ -12,6 +12,9 @@ struct AutoControllerContext
 {
     double now_sec{0.0};
     bool auto_enabled{false};
+    bool stepwise_grasp{false};
+    bool shared_pre_grasp{false};
+    bool lower_before_final_approach{false};
 
     AutoPhase *phase{nullptr};
     bool *target_valid{nullptr};
@@ -44,10 +47,13 @@ struct AutoControllerContext
     double lift_command_time_sec{0.0};
     double lift_cartesian_tol_m{0.0};
     double joint_reach_tol_rad{0.0};
+    double tof_reach_tol_rad{0.0};
     double lift_distance_m{0.0};
 
     std::function<bool()> plan_locked_points;
     std::function<bool(const TargetPoint &, double)> solve_goal_from_point;
+    std::function<bool()> prepare_rotation_goal;
+    std::function<bool(double)> rotation_goal_reached;
     std::function<bool()> freeze_ready;
     std::function<void()> freeze_pre_grasp_point;
     std::function<bool(double)> arm_goal_reached;
@@ -55,6 +61,8 @@ struct AutoControllerContext
     std::function<bool()> init_tof_joint_approach;
     std::function<bool()> tof_target_inside_gripper;
     std::function<bool()> run_tof_joint_probe_step;
+    std::function<void()> lower_to_grasp_height;
+    std::function<void()> run_demo_final_approach;
     std::function<void()> stop_tof_approach_and_hold;
     std::function<bool()> hold_last_safe_tof_joint_goal;
     std::function<bool()> tof_approach_blocked;

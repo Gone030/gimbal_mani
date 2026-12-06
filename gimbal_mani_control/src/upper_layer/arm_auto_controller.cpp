@@ -5,6 +5,11 @@
 namespace gimbal_mani::arm_upper
 {
 
+namespace
+{
+constexpr double kRotationReachedToleranceRad = 0.02;
+}
+
 void ArmAutoController::tick(AutoControllerContext &ctx) const
 {
     if (!ctx.auto_enabled || ctx.phase == nullptr)
@@ -15,19 +20,39 @@ void ArmAutoController::tick(AutoControllerContext &ctx) const
     switch (*ctx.phase)
     {
     case AutoPhase::IDLE:
+    case AutoPhase::TARGET_LOCKED:
         break;
 
     case AutoPhase::TARGET_ACQUIRE:
     {
         if (ctx.plan_locked_points())
         {
-            if (!ctx.solve_goal_from_point(*ctx.pre_grasp_point, ctx.locked_object_yaw))
+            *ctx.command_time_from_start_sec = 1.0;
+            if (ctx.stepwise_grasp)
+            {
+                *ctx.target_valid = ctx.prepare_rotation_goal();
+                if (*ctx.target_valid)
+                {
+                    *ctx.phase = AutoPhase::ROTATE_PRE_GRASP;
+                }
+            }
+            else if (ctx.solve_goal_from_point(*ctx.pre_grasp_point, ctx.locked_object_yaw))
+            {
+                *ctx.phase = AutoPhase::TRACK_PRE_GRASP;
+            }
+            else
             {
                 *ctx.target_valid = false;
-                break;
             }
+        }
+        break;
+    }
 
-            *ctx.command_time_from_start_sec = 1.0;
+    case AutoPhase::ROTATE_PRE_GRASP:
+    {
+        if (ctx.rotation_goal_reached(kRotationReachedToleranceRad) &&
+            ctx.solve_goal_from_point(*ctx.pre_grasp_point, ctx.locked_object_yaw))
+        {
             *ctx.phase = AutoPhase::TRACK_PRE_GRASP;
         }
         break;
@@ -35,7 +60,7 @@ void ArmAutoController::tick(AutoControllerContext &ctx) const
 
     case AutoPhase::TRACK_PRE_GRASP:
     {
-        if (!ctx.solve_goal_from_point(*ctx.pre_grasp_point, ctx.locked_object_yaw))
+        if (!ctx.shared_pre_grasp && !ctx.solve_goal_from_point(*ctx.pre_grasp_point, ctx.locked_object_yaw))
         {
             *ctx.target_valid = false;
             break;
@@ -64,6 +89,12 @@ void ArmAutoController::tick(AutoControllerContext &ctx) const
             const double drift = pointDistance(*ctx.tracked_pre_grasp_candidate, *ctx.frozen_pre_grasp_point);
             if (drift > ctx.hold_target_exit_tol_m)
             {
+                if (ctx.shared_pre_grasp)
+                {
+                    *ctx.hold_reached_logged = false;
+                    *ctx.grasp_start_requested = false;
+                    break;
+                }
                 *ctx.pre_grasp_point = *ctx.tracked_pre_grasp_candidate;
                 *ctx.has_frozen_pre_grasp_point = false;
                 *ctx.phase = AutoPhase::TRACK_PRE_GRASP;
@@ -73,14 +104,22 @@ void ArmAutoController::tick(AutoControllerContext &ctx) const
             }
         }
 
-        if (!ctx.solve_goal_from_point(*ctx.frozen_pre_grasp_point, ctx.locked_object_yaw))
+        if (!ctx.stepwise_grasp && !ctx.solve_goal_from_point(*ctx.frozen_pre_grasp_point, ctx.locked_object_yaw))
         {
             *ctx.target_valid = false;
             break;
         }
 
         *ctx.command_time_from_start_sec = 1.0;
-        if (!ctx.arm_goal_reached(ctx.hold_exit_tol_rad))
+        if (ctx.stepwise_grasp && !ctx.freeze_ready())
+        {
+            // 기존 목표를 유지하면서 실측 자세가 돌아올 때까지 기다린다.
+            *ctx.hold_start_time_sec = ctx.now_sec;
+            *ctx.hold_reached_logged = false;
+            *ctx.grasp_start_requested = false;
+            break;
+        }
+        if (!ctx.stepwise_grasp && !ctx.arm_goal_reached(ctx.hold_exit_tol_rad))
         {
             *ctx.phase = AutoPhase::TRACK_PRE_GRASP;
             *ctx.hold_start_time_sec = -1.0;
@@ -110,7 +149,7 @@ void ArmAutoController::tick(AutoControllerContext &ctx) const
 
     case AutoPhase::GRIPPER_OPEN:
     {
-        if (!ctx.solve_goal_from_point(*ctx.frozen_pre_grasp_point, ctx.locked_object_yaw))
+        if (!ctx.stepwise_grasp && !ctx.solve_goal_from_point(*ctx.frozen_pre_grasp_point, ctx.locked_object_yaw))
         {
             *ctx.target_valid = false;
             break;
@@ -119,16 +158,27 @@ void ArmAutoController::tick(AutoControllerContext &ctx) const
         (*ctx.goal)[5] = ctx.gripper_open_pos;
         *ctx.command_time_from_start_sec = ctx.gripper_action_time_sec;
         if (elapsedInPhase(ctx) >= ctx.gripper_action_time_sec &&
+            (!ctx.stepwise_grasp || ctx.arm_goal_reached(ctx.tof_reach_tol_rad)) &&
             ctx.init_tof_joint_approach())
         {
-            *ctx.phase = AutoPhase::TOF_APPROACH;
+            *ctx.phase = ctx.lower_before_final_approach ? AutoPhase::LOWER_TO_GRASP_HEIGHT : AutoPhase::TOF_APPROACH;
             *ctx.phase_start_time_sec = ctx.now_sec;
         }
         break;
     }
 
+    case AutoPhase::LOWER_TO_GRASP_HEIGHT:
+        ctx.lower_to_grasp_height();
+        break;
+
     case AutoPhase::TOF_APPROACH:
     {
+        if (ctx.stepwise_grasp)
+        {
+            ctx.run_demo_final_approach();
+            break;
+        }
+
         if (ctx.tof_target_inside_gripper())
         {
             *ctx.phase = AutoPhase::GRIPPER_CLOSE;
@@ -142,6 +192,10 @@ void ArmAutoController::tick(AutoControllerContext &ctx) const
         }
         break;
     }
+
+    case AutoPhase::TOF_APPROACH_BLOCKED:
+    case AutoPhase::READY_TO_CLOSE:
+        break;
 
     case AutoPhase::GRIPPER_CLOSE:
     {

@@ -18,6 +18,8 @@
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/trigger.hpp>
+#include <gimbal_mani_interfaces/msg/arm_pre_grasp_stage.hpp>
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <tf2/exceptions.h>
 #include <tf2_ros/buffer.h>
@@ -58,6 +60,10 @@ public:
     ArmUpperLayerNode();
 
 private:
+    void create_demo_services();
+    void publish_pre_grasp_stage(uint8_t stage);
+    bool real_grasp_stage_ready(uint8_t stage) const;
+
     void on_timer();
 
     void on_target(const gimbal_mani_interfaces::msg::TargetBearingRange &msg);
@@ -85,6 +91,8 @@ private:
     void reset_auto_sequence();
 
     bool plan_locked_points();
+
+    bool prepare_rotation_goal();
 
     bool update_pre_grasp_point();
 
@@ -117,6 +125,16 @@ private:
     bool init_tof_joint_approach();
 
     bool run_tof_joint_probe_step();
+
+    void lower_to_demo_grasp_height();
+
+    void run_demo_final_approach();
+
+    void stop_demo_final_approach(const char *reason);
+
+    TargetPoint demo_block_grasp_goal() const;
+
+    bool target_ready_to_close() const;
 
     bool hold_last_safe_tof_joint_goal();
 
@@ -226,6 +244,16 @@ private:
     double wrist_to_grasp_local_z_m_{-0.030};
 
     AutoPhase auto_phase_{AutoPhase::IDLE};
+    bool demo_controls_{false};
+    bool shared_pre_grasp_{false};
+    bool real_pre_grasp_ready_{false};
+    uint64_t pre_grasp_run_id_{0};
+    uint64_t real_grasp_run_id_{0};
+    uint8_t real_grasp_stage_{0};
+    std::chrono::steady_clock::time_point real_grasp_stage_at_{};
+    std::chrono::steady_clock::time_point preview_lock_at_{};
+    std::chrono::steady_clock::time_point real_pre_grasp_ready_at_{};
+    bool rotation_goal_pending_{false};
     TargetPoint locked_object_point_{};
     TargetVector locked_approach_axis_{};
     TargetPoint pre_grasp_point_{};
@@ -251,6 +279,16 @@ private:
     bool has_tof_range_{false};
     double latest_tof_range_m_{std::numeric_limits<double>::quiet_NaN()};
     double last_tof_time_sec_{-1.0};
+    bool demo_tracking_red_{false};
+    bool demo_locked_red_{false};
+    TargetPoint demo_grasp_start_point_{};
+    TargetVector demo_grasp_motion_axis_{};
+    bool demo_grasp_height_reached_{false};
+    double demo_approach_distance_m_{0.0};
+    double demo_step_started_sec_{-1.0};
+    double demo_step_start_range_m_{0.0};
+    double demo_step_min_progress_m_{0.0};
+    bool demo_step_publish_pending_{false};
     TargetVector last_valid_approach_axis_{};
 
     std::vector<std::string> joint_name_;
@@ -273,6 +311,9 @@ private:
     rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr pub_arm_traj_;
     rclcpp::Publisher<gimbal_mani_interfaces::msg::ArmAutoDebug>::SharedPtr pub_auto_debug_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_auto_status_;
+    rclcpp::Publisher<gimbal_mani_interfaces::msg::ArmPreGraspStage>::SharedPtr pub_pre_grasp_stage_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_real_pre_grasp_ready_;
+    rclcpp::Subscription<gimbal_mani_interfaces::msg::ArmPreGraspStage>::SharedPtr sub_real_grasp_stage_;
     rclcpp::Subscription<gimbal_mani_interfaces::msg::TargetBearingRange>::SharedPtr sub_target_;
     rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr sub_home_;
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_auto_enable_;
@@ -280,6 +321,8 @@ private:
     rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr sub_go_up_;
     rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr sub_joint_state_;
     rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_tof_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_demo_color_;
+    std::vector<rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr> demo_services_;
     rclcpp::TimerBase::SharedPtr timer_;
     std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
     std::shared_ptr<tf2_ros::TransformListener> tf_listener_;

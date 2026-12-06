@@ -40,6 +40,8 @@ struct IkRequest
     bool has_locked_object_point{false};
     TargetPoint locked_object_point;
     std::string phase_name{"UNKNOWN"};
+    double position_tolerance_m{0.0};
+    bool prefer_commanded_seed{false};
 };
 
 struct IkResult
@@ -94,6 +96,7 @@ private:
     bool refineGraspCandidate(
         const TargetPoint &target_position,
         const TargetVector &target_axis,
+        double position_tolerance_m,
         std::vector<double> &candidate,
         double &position_error,
         double &axis_error,

@@ -5,6 +5,14 @@
 
   <xacro:include filename="$(find gimbal_mani_description)/urdf/gimbal_mani.urdf.xacro"/>
 
+  <!-- 손가락 접촉 패드의 높이에서 기존 파지점의 앞뒤·좌우 위치를 사용한다. -->
+  <link name="gripper_contact_grasp_frame"/>
+  <joint name="fixed_gripper_to_contact_grasp_frame" type="fixed">
+    <parent link="Fixed_Gripper"/>
+    <child link="gripper_contact_grasp_frame"/>
+    <origin xyz="-0.010 -0.055 0.0" rpy="0 0 0"/>
+  </joint>
+
   <!-- 시뮬레이션에서 사용하는 재질과 그리퍼 접촉 특성 -->
   <gazebo reference="base_link">
     <material>Gazebo/Grey</material>
@@ -165,9 +173,17 @@
     <sensor name="rear_top_camera" type="camera">
       <always_on>true</always_on>
       <update_rate>15</update_rate>
-      <pose>0 0 0 0 0 0</pose>
+      <!-- 기존 후방 위치에서 베이스와 팔 중심 쪽으로 시선을 옮긴다. -->
+      <xacro:property name="rear_aim_dx" value="${base_x_offset + 0.07 + 0.4}"/>
+      <xacro:property name="rear_aim_dy" value="${base_y_offset + 0.02 + 0.5}"/>
+      <xacro:property name="rear_link_yaw" value="${pi / 2 - 0.75}"/>
+      <xacro:property name="rear_forward" value="${cos(rear_link_yaw) * rear_aim_dx + sin(rear_link_yaw) * rear_aim_dy}"/>
+      <xacro:property name="rear_local_x" value="${cos(0.55) * rear_forward + sin(0.55) * 0.45}"/>
+      <xacro:property name="rear_local_y" value="${-sin(rear_link_yaw) * rear_aim_dx + cos(rear_link_yaw) * rear_aim_dy}"/>
+      <xacro:property name="rear_local_z" value="${sin(0.55) * rear_forward - cos(0.55) * 0.45}"/>
+      <pose>0 0 0 0 ${atan2(-rear_local_z, sqrt(rear_local_x**2 + rear_local_y**2))} ${atan2(rear_local_y, rear_local_x)}</pose>
       <camera>
-        <horizontal_fov>1.047</horizontal_fov>
+        <horizontal_fov>${radians(50)}</horizontal_fov>
         <image>
           <width>640</width>
           <height>480</height>
@@ -191,4 +207,54 @@
       </plugin>
     </sensor>
   </gazebo>
+
+  <xacro:macro name="fixed_observation_camera" params="name x y z aim_x aim_y aim_z fov_deg">
+    <xacro:property name="dx" value="${x - base_x_offset}"/>
+    <xacro:property name="dy" value="${y - base_y_offset}"/>
+    <xacro:property name="aim_dx" value="${aim_x - x}"/>
+    <xacro:property name="aim_dy" value="${aim_y - y}"/>
+    <link name="${name}_camera_link">
+      <inertial>
+        <mass value="0.01"/>
+        <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+      </inertial>
+    </link>
+    <joint name="fixed_${name}_camera" type="fixed">
+      <parent link="base_link"/>
+      <child link="${name}_camera_link"/>
+      <!-- 위치와 조준점은 월드 좌표로 지정하고 베이스 좌표로 변환한다. -->
+      <origin xyz="${dx*cos(base_yaw) + dy*sin(base_yaw)} ${-dx*sin(base_yaw) + dy*cos(base_yaw)} ${z}"
+              rpy="0 ${atan2(z - aim_z, sqrt(aim_dx**2 + aim_dy**2))} ${atan2(aim_dy, aim_dx) - base_yaw}"/>
+    </joint>
+    <gazebo reference="${name}_camera_link">
+      <sensor name="${name}_camera" type="camera">
+        <always_on>true</always_on>
+        <update_rate>15</update_rate>
+        <camera>
+          <horizontal_fov>${radians(fov_deg)}</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.03</near>
+            <far>10.0</far>
+          </clip>
+        </camera>
+        <plugin name="gazebo_ros_${name}_camera" filename="libgazebo_ros_camera.so">
+          <ros>
+            <namespace>/overview</namespace>
+          </ros>
+          <camera_name>${name}</camera_name>
+          <frame_name>${name}_camera_link</frame_name>
+        </plugin>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:fixed_observation_camera name="front_top" x="0.95" y="0.18" z="0.60"
+      aim_x="${base_x_offset + 0.12}" aim_y="${base_y_offset + 0.03}" aim_z="0.20" fov_deg="48"/>
+  <xacro:fixed_observation_camera name="grasp_close" x="0.48" y="0.19" z="0.27"
+      aim_x="0.37" aim_y="0.0" aim_z="0.145" fov_deg="38"/>
 </robot>

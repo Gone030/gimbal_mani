@@ -15,6 +15,7 @@ find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
@@ -61,6 +62,7 @@ ament_target_dependencies(arm_upper_layer_main
   rclcpp
   sensor_msgs
   std_msgs
+  std_srvs
   tf2
   tf2_geometry_msgs
   tf2_ros
@@ -73,7 +75,7 @@ ament_target_dependencies(arm_joint_test_node rclcpp sensor_msgs std_msgs trajec
 
 add_executable(gimbal_upper_layer_main src/upper_layer/gimbal_upper_layer_main.cpp)
 ament_target_dependencies(gimbal_upper_layer_main
-  geometry_msgs gimbal_mani_interfaces rclcpp std_msgs trajectory_msgs)
+  geometry_msgs gimbal_mani_interfaces rclcpp sensor_msgs std_msgs std_srvs trajectory_msgs)
 
 add_executable(vision_node src/upper_layer/vision_node.cpp)
 ament_target_dependencies(vision_node

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gazebo 카메라</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; background: #16181b; color: #e7e9ed; }
+    body { margin: 0; }
+    main { max-width: 1320px; margin: auto; padding: 24px; }
+    h1 { margin: 0 0 20px; font-size: 1.3rem; font-weight: 600; }
+    .cameras { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; }
+    .observation-views { display: grid; align-content: start; gap: 16px; }
+    figure { margin: 0; min-width: 0; }
+    figcaption { display: flex; justify-content: space-between; gap: 8px; padding-bottom: 6px; }
+    .status { color: #b0b6c0; font-size: .86rem; }
+    img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #0b0d0f; }
+    #controls { margin-top: 18px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    button, select { font: inherit; padding: 6px 9px; color: inherit; background: #262a30; border: 1px solid #505762; border-radius: 4px; }
+    button:disabled { opacity: .5; }
+    button:focus-visible, select:focus-visible { outline: 2px solid #e7e9ed; outline-offset: 2px; }
+    kbd { color: #b0b6c0; font-size: .85em; }
+    #phase { margin: 10px 0 0; }
+    #command-status { margin: 4px 0; min-height: 1.5em; color: #b0b6c0; }
+    @media (max-width: 720px) { main { padding: 16px; } .cameras { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Gazebo 카메라</h1>
+    <div class="cameras">
+      <div>
+        <figure>
+          <figcaption>팬·틸트 <span class="status" id="gimbal">수신 대기</span></figcaption>
+          <img src="/gimbal.mjpg" alt="팬·틸트 카메라 실시간 영상">
+        </figure>
+        <section id="controls" aria-label="Gazebo 파지 조작" hidden>
+          <div class="actions">
+            <label for="tracking-color">추적 색상</label>
+            <select id="tracking-color">
+              <option value="NONE" disabled>색상 선택</option>
+              <option value="RED">빨강 (,)</option>
+              <option value="GREEN">초록 (.)</option>
+              <option value="BLUE">파랑 (/)</option>
+            </select>
+            <button type="button" data-action="camera-reset">카메라 리셋 <kbd>R</kbd></button>
+            <button type="button" data-action="arm-home">팔 HOME <kbd>H</kbd></button>
+            <button type="button" data-action="approach">자동 접근 <kbd>1</kbd></button>
+            <button type="button" data-action="final-approach">최종 접근 <kbd>2</kbd></button>
+            <button type="button" data-action="close-gripper">그리퍼 닫기 <kbd>3</kbd></button>
+            <small class="status">팬·틸트 <kbd>WASD</kbd> 길게 누르기</small>
+          </div>
+          <p id="phase">팔 상태 수신 대기</p>
+          <p id="real-status" class="status" hidden></p>
+          <p id="command-status" role="status"></p>
+        </section>
+      </div>
+      <div class="observation-views">
+        <figure>
+          <figcaption>후방 상단 <span class="status" id="overview">수신 대기</span></figcaption>
+          <img src="/overview.mjpg" alt="후방 상단 고정 카메라 실시간 영상">
+        </figure>
+        <figure>
+          <figcaption>매니 정면 <span class="status" id="front">수신 대기</span></figcaption>
+          <img src="/front.mjpg" alt="테이블 건너편에서 매니를 내려다보는 영상">
+        </figure>
+        <figure>
+          <figcaption>파지 클로즈업 <span class="status" id="grasp">수신 대기</span></figcaption>
+          <img src="/grasp.mjpg" alt="빨간 블록과 그리퍼가 보이는 근접 영상">
+        </figure>
+      </div>
+    </div>
+  </main>
+  <script>
+    const labels = {waiting: '수신 대기', live: '실시간', stale: '영상 끊김'};
+    const cameraIds = ['gimbal', 'overview', 'front', 'grasp'];
+    const phases = {
+      IDLE: '대기 · 색상을 선택한 후 1',
+      TARGET_ACQUIRE: '목표 락온 중',
+      TARGET_LOCKED: '빨간 블록 락온 완료 · 1',
+      ROTATE_PRE_GRASP: '숄더 회전 중 · 팔은 접힌 자세 유지',
+      TRACK_PRE_GRASP: '파지 전 자세로 이동 중',
+      PRE_GRASP_HOLD: '파지 전 자세 유지 중',
+      GRIPPER_OPEN: '그리퍼 여는 중',
+      LOWER_TO_GRASP_HEIGHT: '그리퍼를 파지 높이로 내리는 중',
+      TOF_APPROACH: '최종 접근 중',
+      TOF_APPROACH_BLOCKED: '최종 접근 중지 · 로그 확인 · HOME H',
+      READY_TO_CLOSE: '최종 접근 완료 · 3',
+      GRIPPER_CLOSE: '그리퍼 닫는 중',
+      GRASP_HOLD: '그리퍼 닫힘 명령 유지 중',
+      LIFT: '들어올리는 중',
+    };
+    const cameraKeys = {
+      KeyW: 'up', KeyA: 'left', KeyS: 'down', KeyD: 'right',
+    };
+    const keys = {
+      KeyR: 'camera-reset', KeyH: 'arm-home',
+      Digit1: 'approach', Digit2: 'final-approach', Digit3: 'close-gripper',
+      Comma: 'track-red', Period: 'track-green', Slash: 'track-blue',
+    };
+    const controls = document.getElementById('controls');
+    const color = document.getElementById('tracking-color');
+    const phase = document.getElementById('phase');
+    const commandStatus = document.getElementById('command-status');
+    const realStatus = document.getElementById('real-status');
+    const buttons = new Map([...controls.querySelectorAll('[data-action]')].map(
+      button => [button.dataset.action, button]
+    ));
+    let demo = null;
+    let pending = false;
+    const heldCameraKeys = new Set();
+
+    function updateControls() {
+      if (!demo) return;
+      const arm = demo.arm;
+      const real = demo.real;
+      color.value = demo.color;
+      color.disabled = pending;
+      for (const option of color.options) {
+        if (option.value === 'GREEN' || option.value === 'BLUE') option.disabled = Boolean(real);
+      }
+      realStatus.hidden = !real;
+      realStatus.textContent = real?.detail ?? '';
+      const enabled = {
+        'camera-reset': true,
+        'arm-home': arm?.has_joint_state,
+        approach: arm?.can_start && demo.color !== 'NONE' && (!real || real.ready),
+        'final-approach': arm?.pre_grasp_ready && (!real || real.pre_grasp_ready),
+        'close-gripper': arm?.can_close && (!real || real.can_close),
+      };
+      for (const [action, button] of buttons) button.disabled = pending || !enabled[action];
+      let label = phases[arm?.phase] ?? '팔 상태 수신 대기';
+      if (arm?.phase === 'IDLE' && arm.has_joint_state && !arm.can_start) label = '팔 HOME 복귀 중';
+      if (real && arm?.phase === 'IDLE' && arm.has_joint_state) {
+        label = demo.color === 'RED' ? '빨간 블록 락온 대기' : '빨간색을 선택해 블록을 락온';
+      }
+      if (arm?.phase === 'TARGET_LOCKED' && real && !real.ready) label = '빨간 블록 락온 완료 · 실기체 준비 대기';
+      if (arm?.pre_grasp_ready) {
+        label = real && !real.pre_grasp_ready ? 'Gazebo 사전 접근 도달 · 실기체 대기' : '파지 전 자세 도달 · 2';
+      }
+      if (arm?.phase === 'READY_TO_CLOSE' && !arm.can_close) label = '최종 접근 위치 유지 중 · 파지 위치 확인';
+      if (arm?.can_close && real && !real.can_close) label = 'Gazebo 최종 접근 도달 · 실기체 대기';
+      phase.textContent = label;
+    }
+
+    async function command(action) {
+      if (!demo || pending || buttons.get(action)?.disabled) return;
+      pending = true;
+      updateControls();
+      try {
+        const response = await fetch('/command/' + action, {
+          method: 'POST', headers: {'X-Control-Token': '__CONTROL_TOKEN__'},
+          signal: AbortSignal.timeout(2500),
+        });
+        const result = await response.json();
+        commandStatus.textContent = result.message;
+      } catch {
+        commandStatus.textContent = '명령 응답을 받지 못했습니다. 현재 단계를 확인하세요.';
+      } finally {
+        pending = false;
+        updateControls();
+      }
+    }
+
+    for (const [action, button] of buttons) button.onclick = () => command(action);
+    color.onchange = () => command('track-' + color.value.toLowerCase());
+    setInterval(() => {
+      if (heldCameraKeys.size > 0) {
+        const code = [...heldCameraKeys].pop();
+        command(cameraKeys[code]);
+      }
+    }, 100);
+
+    document.addEventListener('keydown', event => {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        heldCameraKeys.clear();
+        return;
+      }
+      if (event.repeat ||
+          (event.target instanceof Element &&
+           event.target.closest('input, select, textarea, [contenteditable]'))) return;
+      const cameraAction = cameraKeys[event.code];
+      if (demo && cameraAction) {
+        event.preventDefault();
+        heldCameraKeys.add(event.code);
+        command(cameraAction);
+        return;
+      }
+      const action = keys[event.code];
+      if (!demo || !action) return;
+      event.preventDefault();
+      command(action);
+    });
+    document.addEventListener('keyup', event => heldCameraKeys.delete(event.code));
+    window.addEventListener('blur', () => heldCameraKeys.clear());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) heldCameraKeys.clear();
+    });
+
+    async function updateStatus() {
+      try {
+        const response = await fetch('/status', {signal: AbortSignal.timeout(1500)});
+        if (!response.ok) throw new Error();
+        const status = await response.json();
+        for (const id of cameraIds) {
+          document.getElementById(id).textContent = labels[status[id]] ?? '수신 대기';
+        }
+        demo = status.demo ?? null;
+        controls.hidden = !demo;
+        updateControls();
+      } catch {
+        demo = null;
+        heldCameraKeys.clear();
+        controls.hidden = true;
+        for (const id of cameraIds) {
+          document.getElementById(id).textContent = '서버 연결 끊김';
+        }
+      } finally {
+        setTimeout(updateStatus, demo ? 250 : 1000);
+      }
+    }
+    updateStatus();
+  </script>
+</body>
+</html>

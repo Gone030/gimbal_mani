@@ -4,13 +4,20 @@
 
     <xacro:arg name="mesh_prefix" default="package://gimbal_mani_description"/>
     <xacro:property name="mesh_prefix" value="$(arg mesh_prefix)"/>
+    <xacro:arg name="base_yaw_offset" default="0.0"/>
+    <xacro:property name="base_yaw_offset" value="$(arg base_yaw_offset)"/>
+    <xacro:arg name="base_x_offset" default="0.0"/>
+    <xacro:property name="base_x_offset" value="$(arg base_x_offset)"/>
+    <xacro:arg name="base_y_offset" default="0.0"/>
+    <xacro:property name="base_y_offset" value="$(arg base_y_offset)"/>
+    <xacro:property name="base_yaw" value="${1.57079632679 + base_yaw_offset}"/>
 
     <link name="world"/>
 
     <joint name="world_to_base" type="fixed">
         <parent link="world"/>
         <child link="base_link"/>
-        <origin xyz="0 0 0" rpy="0 0 1.57079632679"/>
+        <origin xyz="${base_x_offset} ${base_y_offset} 0" rpy="0 0 ${base_yaw}"/>
     </joint>
 
     <!-- 고정 관찰 카메라 -->
@@ -33,7 +40,9 @@
     <joint name="world_to_rear_top_camera" type="fixed">
         <parent link="base_link"/>
         <child link="rear_top_camera_link"/>
-        <origin xyz="-0.5 0.4 0.6" rpy="0.0 0.55 -0.75"/>
+        <!-- 베이스 배치가 바뀌어도 고정 카메라의 월드 자세를 유지한다. -->
+        <origin xyz="${-0.5 * cos(base_yaw_offset) + 0.4 * sin(base_yaw_offset) - base_x_offset * cos(base_yaw) - base_y_offset * sin(base_yaw)} ${0.5 * sin(base_yaw_offset) + 0.4 * cos(base_yaw_offset) + base_x_offset * sin(base_yaw) - base_y_offset * cos(base_yaw)} 0.6"
+                rpy="0.0 0.55 ${-0.75 - base_yaw_offset}"/>
     </joint>
 
     <!-- arm -->

@@ -16,6 +16,14 @@ install(PROGRAMS scripts/arm_mirror_ui.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME arm_mirror_ui
 )
+install(PROGRAMS scripts/gazebo_camera_view.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME gazebo_camera_view
+)
+install(PROGRAMS scripts/real_pregrasp.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME real_pregrasp
+)
 install(PROGRAMS scripts/arm_mirror_measure.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME arm_mirror_measure
