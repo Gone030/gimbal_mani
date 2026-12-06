@@ -57,6 +57,7 @@
     td { font-variant-numeric: tabular-nums; }
     .target { justify-content: flex-end; }
     .target-value { min-width: 19ch; }
+    [hidden] { display: none !important; }
     input[type=range] { width: clamp(140px, 23vw, 250px); accent-color: var(--accent); }
     @media (max-width: 600px) { main { margin: 24px auto; } }
   </style>
@@ -68,6 +69,7 @@
       <div class="actions">
         <button id="connect" type="button">보드 연결</button>
         <button id="start" type="button" disabled>시험 시작 · 토크 ON</button>
+        <button id="gazebo-execute" type="button" hidden disabled>Gazebo 목표 실행</button>
         <button id="finish" type="button" disabled>시험 종료 · 토크 OFF</button>
       </div>
     </header>
@@ -75,6 +77,7 @@
       <div>
         <p id="connection" class="muted">연결 대기</p>
         <p id="status" role="status">보드를 연결하세요.</p>
+        <p id="gazebo-status" hidden></p>
         <p id="error" class="warning" role="alert" hidden></p>
         <label><input id="supported" type="checkbox"> 팔을 받쳤고 시험 경로에 간섭이 없습니다.</label>
       </div>
@@ -90,12 +93,13 @@
       <table aria-label="6축 실기체 상태와 목표 위치">
         <thead><tr>
           <th scope="col">관절</th><th scope="col">토크</th><th scope="col">현재 각도</th>
-          <th scope="col">속도</th><th scope="col">목표 슬라이더</th>
+          <th scope="col">속도</th><th id="target-heading" scope="col">목표 슬라이더</th>
         </tr></thead>
         <tbody id="joints"></tbody>
       </table>
     </div>
-    <p class="muted">슬라이더를 놓으면 선택한 축에 최종 목표를 한 번 보냅니다. 시험 종료 시 자세를 지탱할 수 있도록 팔을 받쳐 주세요.</p>
+    <p id="slider-help" class="muted">슬라이더를 놓으면 선택한 축에 최종 목표를 한 번 보냅니다.</p>
+    <p class="muted">시험 종료 시 자세를 지탱할 수 있도록 팔을 받쳐 주세요.</p>
   </main>
   <template id="joint-row">
     <tr>
@@ -109,6 +113,10 @@
     const connect = document.querySelector('#connect');
     const start = document.querySelector('#start');
     const finish = document.querySelector('#finish');
+    const gazeboExecute = document.querySelector('#gazebo-execute');
+    const gazeboStatus = document.querySelector('#gazebo-status');
+    const targetHeading = document.querySelector('#target-heading');
+    const sliderHelp = document.querySelector('#slider-help');
     const supported = document.querySelector('#supported');
     const connection = document.querySelector('#connection');
     const status = document.querySelector('#status');
@@ -139,8 +147,9 @@
       connect.disabled = sending || Boolean(state?.connected);
       start.disabled = sending || !state?.connected || state.armed || !supported.checked;
       finish.disabled = sending || !state?.connected;
+      gazeboExecute.disabled = sending || !state?.armed || !state?.gazebo?.ticks || !supported.checked;
       for (const row of rows.values()) {
-        row.slider.disabled = sending || !state?.armed;
+        row.slider.disabled = sending || !state?.armed || Boolean(state?.gazebo);
         if (row.slider.disabled) row.editing = false;
       }
     }
@@ -185,6 +194,18 @@
       state = next;
       connection.textContent = next.connected ? `연결됨 · ${next.port}` : '연결 대기';
       status.textContent = next.message;
+      const gazebo = next.gazebo;
+      gazeboExecute.hidden = gazeboStatus.hidden = !gazebo;
+      sliderHelp.hidden = Boolean(gazebo);
+      targetHeading.textContent = gazebo ? '목표 틱 · 도달 오차' : '목표 슬라이더';
+      if (gazebo) {
+        const waiting = next.armed ? 'Gazebo PRE_GRASP_HOLD 대기' : '시험 시작 후 Gazebo 목표를 받습니다.';
+        gazeboStatus.textContent = gazebo.arrived ? '실기체 6축 도달 확인'
+          : gazebo.sent ? '실기체 도달 확인 중'
+          : gazebo.ticks ? 'Gazebo 목표 확인 완료 · 경로 확인 후 실행하세요.'
+          : gazebo.problem || waiting;
+        gazeboStatus.classList.toggle('warning', Boolean(gazebo.problem));
+      }
       const value = next.total_current_ma;
       const limit = next.board_current_limit_ma;
       const fill = value == null ? 0 : Math.min(100, 100 * value / limit);
@@ -192,7 +213,7 @@
       current.style.setProperty('--fill', `${fill}%`);
       current.classList.toggle('warning', fill >= 100);
       currentLimit.textContent = `보드 한도 ${integerFormat.format(limit)} mA`;
-      for (const joint of next.joints) {
+      for (const [index, joint] of next.joints.entries()) {
         const row = rows.get(joint.id) ?? createRow(joint);
         row.joint = joint;
         row.torque.textContent = joint.torque === 1 ? 'ON' : joint.torque === 0 ? 'OFF' : '—';
@@ -201,7 +222,12 @@
           ? (joint.tick == null ? '—' : `${joint.tick}틱 · 범위 밖`)
           : `${joint.angle.toFixed(2)}° · ${joint.tick}틱`;
         row.speed.textContent = joint.speed == null ? '—' : `${joint.speed.toFixed(2)}°/s`;
-        if (!row.editing) {
+        row.slider.hidden = Boolean(gazebo);
+        if (gazebo) {
+          const tick = gazebo.sent ? joint.goal : gazebo.ticks?.[index];
+          const errorTick = gazebo.sent ? joint.error_tick : null;
+          row.target.textContent = tick == null ? '—' : `${tick}틱 · 오차 ${errorTick ?? '—'}`;
+        } else if (!row.editing) {
           const tick = joint.goal ?? joint.tick;
           const offset = (tick - joint.min_tick + 4096) % 4096;
           if (tick == null || offset > joint.span) row.target.textContent = '—';
@@ -218,6 +244,7 @@
       const previous = state;
       if (previous) {
         render({...previous, connected: false, armed: false, total_current_ma: null,
+          gazebo: previous.gazebo ? {ticks: null, sent: false, arrived: false} : undefined,
           joints: previous.joints.map(joint => ({...joint, torque: null, angle: null,
             speed: null, tick: null, goal: null}))});
       }
@@ -259,6 +286,7 @@
     supported.addEventListener('change', controls);
     connect.addEventListener('click', () => send('connect'));
     start.addEventListener('click', () => send('arm', {supported: supported.checked}));
+    gazeboExecute.addEventListener('click', () => send('move-gazebo', {ticks: state.gazebo.ticks}));
     finish.addEventListener('click', () => send('finish'));
     refresh();
   </script>

@@ -2,6 +2,7 @@
 """STS3215 실기체 시험용 로컬 웹 서버. 시작만으로 서보를 움직이지 않는다."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import secrets
 import threading
@@ -250,12 +251,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765, help="웹 서버 포트")
     parser.add_argument("--arm-test", action="store_true", help="보정된 ARM 6축 단발 시험 UI")
+    parser.add_argument("--gazebo-goal", action="store_true",
+                        help="Gazebo의 PRE_GRASP_HOLD 목표로 ARM을 시험")
     args = parser.parse_args()
+    if args.gazebo_goal and not args.arm_test:
+        parser.error("--gazebo-goal에는 --arm-test가 필요합니다")
     page_name = "web_ui.html"
+    gazebo_subscription = nullcontext()
     if args.arm_test:
         try:
             from arm_trial import ArmTrial, DEFAULT_CONFIG
-            controller = ArmTrial(DEFAULT_CONFIG)
+            controller = ArmTrial(DEFAULT_CONFIG, gazebo_goal=args.gazebo_goal)
+            if args.gazebo_goal:
+                from gazebo_goal import subscribe_gazebo_goal
+                gazebo_subscription = subscribe_gazebo_goal(controller)
         except (ImportError, OSError, KeyError, TypeError, ValueError) as error:
             parser.error(str(error))
         page_name = "arm_trial.html"
@@ -264,21 +273,20 @@ def main():
     # 현재 버전은 인증 없는 원격 노출을 피하고 localhost에서만 제공한다.
     server = ThreadingHTTPServer(("127.0.0.1", args.port),
                                  make_handler(controller, secrets.token_hex(32), page_name))
-    threading.Thread(target=controller.watchdog, daemon=True).start()
-    print(f"Gimbal Mani 실기체 UI: http://localhost:{args.port}", flush=True)
     try:
-        server.serve_forever()
+        with server, gazebo_subscription:
+            threading.Thread(target=controller.watchdog, daemon=True).start()
+            print(f"Gimbal Mani 실기체 UI: http://localhost:{args.port}", flush=True)
+            try:
+                server.serve_forever()
+            finally:
+                with controller.lock:
+                    if args.arm_test:
+                        controller.shutdown()
+                    else:
+                        controller.close()
     except KeyboardInterrupt:
         pass
-    finally:
-        try:
-            with controller.lock:
-                if args.arm_test:
-                    controller.shutdown()
-                else:
-                    controller.close()
-        finally:
-            server.server_close()
 
 
 if __name__ == "__main__":

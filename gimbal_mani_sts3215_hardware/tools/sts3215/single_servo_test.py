@@ -22,6 +22,8 @@ HEADER = b"\xff\xff"
 INST_PING = 0x01
 INST_READ = 0x02
 INST_WRITE = 0x03
+INST_SYNC_WRITE = 0x83
+BROADCAST_ID = 0xFE
 
 ADDR_MODEL = 3
 ADDR_TORQUE_ENABLE = 40
@@ -95,25 +97,22 @@ class STS3215Bus:
         if not 0 <= servo_id <= 253:
             raise ValueError("servo ID must be in the range 0..253")
 
+        self._send_packet(servo_id, instruction, parameters)
+        expected_size = parameters[1] if instruction == INST_READ else 0
+        return self._read_status(servo_id, expected_size)
+
+    def _send_packet(self, servo_id: int, instruction: int, parameters: bytes) -> None:
         length = len(parameters) + 2
         body = bytes((servo_id, length, instruction)) + parameters
         packet = HEADER + body + bytes((checksum(body),))
 
         self._serial.reset_input_buffer()
-        self._serial.write(packet)
+        if self._serial.write(packet) != len(packet):
+            raise ServoError("incomplete STS3215 packet write")
         self._serial.flush()
-        expected_size = parameters[1] if instruction == INST_READ else 0
-        return self._read_status(servo_id, expected_size)
 
     def _write_without_status(self, servo_id: int, address: int, data: bytes) -> None:
-        parameters = bytes((address,)) + data
-        length = len(parameters) + 2
-        body = bytes((servo_id, length, INST_WRITE)) + parameters
-        packet = HEADER + body + bytes((checksum(body),))
-
-        self._serial.reset_input_buffer()
-        self._serial.write(packet)
-        self._serial.flush()
+        self._send_packet(servo_id, INST_WRITE, bytes((address,)) + data)
 
     def _read_status(self, expected_id: int, expected_size: int = 0) -> StatusPacket:
         deadline = time.monotonic() + self._timeout
@@ -204,6 +203,18 @@ class STS3215Bus:
             )
         )
         self.write(servo_id, ADDR_ACCELERATION, payload)
+
+    def sync_write_positions(self, positions: dict[int, int]) -> None:
+        if not 1 <= len(positions) <= (255 - 4) // 3:
+            raise ValueError("동기 위치 전송의 서보 개수가 유효하지 않습니다")
+        parameters = bytearray((ADDR_GOAL_POSITION, 2))
+        for servo_id, tick in positions.items():
+            if not 0 <= servo_id <= 253 or not MIN_POSITION_TICK <= tick <= MAX_POSITION_TICK:
+                raise ValueError("동기 위치 전송의 서보 ID 또는 목표 틱이 유효하지 않습니다")
+            parameters.append(servo_id)
+            parameters.extend(tick.to_bytes(2, "little"))
+        # 브로드캐스트 쓰기의 결과는 호출자가 각 서보의 목표 레지스터에서 확인한다.
+        self._send_packet(BROADCAST_ID, INST_SYNC_WRITE, bytes(parameters))
 
 
 def print_ports() -> int:
